@@ -1,16 +1,19 @@
 //! Small presentational building blocks shared by the shell views.
 
 use std::ops::Range;
-use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Div, ElementId, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, Styled, div, pulsating_between, px, relative,
+    Action, AnyView, App, Div, ElementId, FontFeatures, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Stateful, Styled, Window, div, px, relative,
 };
+use gpui_component::tooltip::Tooltip;
 use seton_core::logic::suggestions::{Suggestion, SuggestionKind, SuggestionSection};
 
 use crate::theme::SetonTheme;
+
+/// Horizontal space `gpui-component`'s text area keeps around its text.
+pub const TEXTAREA_INSET: f32 = 10.0;
 
 /// The platform's primary modifier, as printed in hints.
 pub fn mod_key() -> &'static str {
@@ -30,6 +33,33 @@ pub fn shortcut(key: &str) -> String {
     }
 }
 
+/// Tooltip naming a control and the shortcut currently bound to it, so key hints
+/// are there when asked for instead of printed beside every button.
+pub fn tip(
+    label: &'static str,
+    action: impl Action + Clone,
+    context: &'static str,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| {
+        Tooltip::new(label)
+            .action(&action, Some(context))
+            .build(window, cx)
+    }
+}
+
+/// Tooltip without a shortcut.
+pub fn plain_tip(
+    label: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label = label.into();
+    move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+}
+
+/// Figures of equal width, so dates and counts line up without a mono face.
+pub fn tabular() -> FontFeatures {
+    FontFeatures(std::sync::Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// Bare host of a URL (`https://www.a.com/x` → `a.com`) for compact chips.
 pub fn url_host(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
@@ -43,7 +73,7 @@ pub fn quote_block(t: &SetonTheme, quote: &str, lines: usize) -> Div {
         .mt(px(3.0))
         .pl(px(8.0))
         .border_l_2()
-        .border_color(t.accent)
+        .border_color(t.rule)
         .font_family(t.prose_font.clone())
         .italic()
         .text_size(t.small_size)
@@ -53,15 +83,16 @@ pub fn quote_block(t: &SetonTheme, quote: &str, lines: usize) -> Div {
         .child(quote.to_string())
 }
 
-/// Monospaced metadata text (dates, counts, hints).
+/// Small interface text (dates, counts, status, captions).
 pub fn meta(t: &SetonTheme) -> Div {
     div()
-        .font_family(t.mono_font.clone())
+        .font_family(t.ui_font.clone())
+        .font_features(tabular())
         .text_size(t.meta_size)
         .text_color(t.muted)
 }
 
-/// Small section label: mono, muted, sentence case.
+/// Small section label: muted, sentence case.
 pub fn eyebrow(t: &SetonTheme, text: impl Into<SharedString>) -> Div {
     meta(t).text_color(t.muted).child(text.into())
 }
@@ -75,8 +106,8 @@ pub fn kbd(t: &SetonTheme, text: impl Into<SharedString>) -> Div {
         .rounded(px(4.0))
         .border_1()
         .border_color(t.hairline)
-        .font_family(t.mono_font.clone())
-        .text_size(px(10.5))
+        .font_family(t.ui_font.clone())
+        .text_size(px(11.0))
         .text_color(t.muted)
         .child(text.into())
 }
@@ -141,7 +172,7 @@ pub fn pill(t: &SetonTheme, id: impl Into<ElementId>) -> Stateful<Div> {
         .px(px(9.0))
         .rounded(px(999.0))
         .border_1()
-        .border_color(t.rule)
+        .border_color(t.hairline)
         .text_size(t.small_size)
         .text_color(t.ink_soft)
 }
@@ -163,33 +194,6 @@ pub fn check_box(t: &SetonTheme, checked: bool) -> Div {
                 .text_size(px(10.0))
                 .child("✓")
         })
-}
-
-/// A pill-shaped on/off switch.
-pub fn switch(t: &SetonTheme, on: bool) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .w(px(30.0))
-        .h(px(18.0))
-        .px(px(2.0))
-        .rounded(px(999.0))
-        .bg(if on { t.accent } else { t.rule })
-        .map(|el| {
-            if on {
-                el.justify_end()
-            } else {
-                el.justify_start()
-            }
-        })
-        .child(
-            div()
-                .size(px(14.0))
-                .rounded(px(999.0))
-                .bg(t.raised)
-                .shadow_sm(),
-        )
 }
 
 /// Thin horizontal rule.
@@ -227,10 +231,10 @@ pub fn context_chip(
         .flex()
         .flex_none()
         .items_center()
-        .h(px(24.0))
+        .h(px(26.0))
         .rounded(px(999.0))
         .border_1()
-        .border_color(t.rule)
+        .border_color(t.hairline)
         .bg(t.raised)
         .text_size(t.small_size)
         .text_color(t.ink_soft)
@@ -272,7 +276,7 @@ pub fn chip_divider(t: &SetonTheme) -> Div {
 pub enum ChipAction {
     /// Revealed on hover; copies the chip's URL.
     Copy,
-    /// Always visible; removes the chip.
+    /// Always visible, so removing never depends on finding a hover target.
     Remove,
 }
 
@@ -290,11 +294,10 @@ pub fn chip_button(
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(18.0))
-        .mx(px(3.0))
+        .size(px(24.0))
         .rounded(px(999.0))
-        .text_size(px(11.5))
-        .text_color(t.faint)
+        .text_size(px(13.0))
+        .text_color(t.muted)
         .cursor_pointer()
         .map(|el| match action {
             ChipAction::Copy => el
@@ -366,7 +369,7 @@ pub fn suggestion_popover(
                 Some(text) => {
                     list = list.child(
                         meta(t)
-                            .text_color(t.faint)
+                            .text_color(t.muted)
                             .px(px(12.0))
                             .pt(px(6.0))
                             .pb(px(2.0))
@@ -380,15 +383,7 @@ pub fn suggestion_popover(
         }
 
         let aside = (new_section && opts.compact).then_some(label).flatten();
-        let row = suggestion_row(
-            t,
-            ix,
-            s,
-            active == Some(ix),
-            opts.tab_ix == Some(ix),
-            aside,
-            opts.compact,
-        );
+        let row = suggestion_row(t, ix, s, active == Some(ix), opts.tab_ix == Some(ix), aside);
         list = list.child(wire(ix, row));
     }
 
@@ -399,7 +394,7 @@ pub fn suggestion_popover(
                 .items_center()
                 .gap(px(5.0))
                 .child(kbd(t, keys))
-                .child(meta(t).text_color(t.faint).child(verb))
+                .child(meta(t).text_color(t.muted).child(verb))
         };
         div()
             .flex()
@@ -429,7 +424,7 @@ pub fn suggestion_popover(
         .w(px(if opts.compact { 300.0 } else { 340.0 }))
         .rounded(t.radius)
         .border_1()
-        .border_color(t.rule)
+        .border_color(t.hairline)
         .bg(t.raised)
         .shadow_md()
         .overflow_hidden()
@@ -455,7 +450,6 @@ fn suggestion_row(
     active: bool,
     tab_target: bool,
     aside: Option<&'static str>,
-    compact: bool,
 ) -> Stateful<Div> {
     let hover = t.hover;
     let (glyph, text) = match s.kind {
@@ -464,39 +458,29 @@ fn suggestion_row(
         SuggestionKind::Existing => ("#", s.label.clone()),
     };
     let trailing: Option<Div> = if active {
-        Some(kbd(t, "↵").text_color(t.accent).border_color(t.accent))
+        Some(kbd(t, "↵").text_color(t.fg))
     } else if tab_target {
         Some(kbd(t, "Tab"))
     } else if let Some(aside) = aside {
-        Some(meta(t).text_color(t.faint).child(aside))
+        Some(meta(t).text_color(t.muted).child(aside))
     } else if s.kind == SuggestionKind::Existing && s.use_count > 0 {
-        Some(meta(t).text_color(t.faint).child(s.use_count.to_string()))
+        Some(meta(t).text_color(t.muted).child(s.use_count.to_string()))
     } else {
         None
     };
 
     div()
         .id(("suggestion-row", ix))
-        .relative()
         .flex()
         .items_center()
         .gap(px(8.0))
-        .h(px(if compact { 24.0 } else { 26.0 }))
+        .h(px(26.0))
         .px(px(12.0))
         .text_size(t.small_size)
         .cursor_pointer()
         .map(|el| {
             if active {
-                el.bg(t.accent_soft).text_color(t.fg).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(5.0))
-                        .bottom(px(5.0))
-                        .w(px(2.0))
-                        .rounded(px(1.0))
-                        .bg(t.accent),
-                )
+                el.bg(t.accent_soft).text_color(t.fg)
             } else {
                 el.text_color(t.ink_soft).hover(move |s| s.bg(hover))
             }
@@ -505,7 +489,7 @@ fn suggestion_row(
             div()
                 .flex_none()
                 .w(px(10.0))
-                .text_color(if active { t.accent } else { t.muted })
+                .text_color(if active { t.fg } else { t.muted })
                 .child(glyph),
         )
         .child(div().flex_1().min_w_0().truncate().child(text))
@@ -523,14 +507,14 @@ pub fn alt_key(slot: usize) -> String {
     }
 }
 
-/// Ink weight (0.45–0.7) for an inferred tag of `strength` 1..=100: ghosts
+/// Ink weight (0.72–1.0) for an inferred tag of `strength` 1..=100: ghosts
 /// condense out of the paper as the prose resonates more strongly.
 pub fn ghost_ink(strength: u8) -> f32 {
-    0.45 + f32::from(strength.min(100)) / 100.0 * 0.25
+    0.72 + f32::from(strength.min(100)) / 100.0 * 0.28
 }
 
-/// An inferred, not-yet-attached tag: dashed outline, soft italic ink that
-/// firms up on hover. Click promotes it to a real tag.
+/// An inferred, not-yet-attached tag: a dashed outline that firms up on hover.
+/// Click promotes it to a real tag.
 pub fn ghost_tag_pill(
     t: &SetonTheme,
     id: impl Into<ElementId>,
@@ -546,65 +530,16 @@ pub fn ghost_tag_pill(
         .min_w_0()
         .items_center()
         .gap(px(2.0))
-        .h(px(22.0))
+        .h(px(24.0))
         .px(px(8.0))
         .rounded(px(999.0))
         .border_1()
         .border_dashed()
         .border_color(t.rule)
         .text_size(t.small_size)
-        .italic()
         .text_color(ink)
         .cursor_pointer()
         .hover(move |s| s.text_color(fg).border_color(rule).bg(raised))
-        .child(div().text_color(t.faint).child("#"))
+        .child(div().text_color(t.muted).child("#"))
         .child(div().min_w_0().truncate().child(label.to_string()))
-}
-
-// ── semantic resonance (Jev) ────────────────────────────────────────────────
-
-/// The four-pointed star that marks anything Jev inferred.
-pub const JEV_STAR: &str = "✦";
-
-/// A whisper-quiet `✦ 92%` cue: Jev's calibrated relevance, set in mono at
-/// the faintest ink so it annotates without competing.
-pub fn semantic_cue(t: &SetonTheme, pct: u8) -> Div {
-    div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(3.0))
-        .font_family(t.mono_font.clone())
-        .text_size(px(10.0))
-        .text_color(t.faint)
-        .child(div().text_color(t.accent).opacity(0.55).child(JEV_STAR))
-        .child(format!("{}%", pct.min(100)))
-}
-
-/// Header status for the semantic layer: `✦ Jev` resting, `✦ sensing…`
-/// breathing slowly while a request is in flight.
-pub fn jev_status(t: &SetonTheme, id: impl Into<ElementId>, thinking: bool) -> AnyElement {
-    let label = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.0))
-        .font_family(t.mono_font.clone())
-        .text_size(px(10.0))
-        .text_color(t.faint)
-        .child(div().text_color(t.accent).child(JEV_STAR))
-        .child(if thinking { "sensing…" } else { "Jev" });
-    if thinking {
-        label
-            .with_animation(
-                id.into(),
-                Animation::new(Duration::from_millis(1400))
-                    .repeat()
-                    .with_easing(pulsating_between(0.35, 0.95)),
-                |el, delta| el.opacity(delta),
-            )
-            .into_any_element()
-    } else {
-        label.opacity(0.7).into_any_element()
-    }
 }

@@ -2,7 +2,7 @@
 //! left, a single-stream writing slip (serif prose, `#tags` and links typed
 //! inline, an on-demand tag composer, a quiet footer). On the right, a living
 //! Mini-Margin that gathers what the prose implies: attached and inline tags,
-//! ghost tags (local and Jev-inferred), links, the clipboard URL offer and
+//! ghost tags, links, the clipboard URL offer and
 //! image stamps — the same paradigm as the editor's Living Margin.
 //!
 //! Designer surface: visual layout, typography, spacing, and `CAPTURE_SIZE`
@@ -24,7 +24,7 @@ use gpui::{
 };
 use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use seton_core::logic::contexts::{DraftCaptureContext, DraftImage};
-use seton_core::logic::resonance::{GhostReason, GhostTag};
+use seton_core::logic::resonance::GhostTag;
 use seton_core::logic::suggestions::{CommitTarget, GhostCompletion, Suggestion, SuggestionKind};
 use seton_core::{ActiveContext, ActiveContextKind};
 
@@ -34,9 +34,9 @@ use crate::actions::{
     PasteImage, PrevSuggestion, PromoteGhostTag, SuggestMarginalia,
 };
 use crate::shell::widgets::{
-    ChipAction, ChipLook, PopoverOptions, above, alt_key, chip_body, chip_button, context_chip,
-    ghost_tag_pill, jev_status, kbd, meta, mod_key, quote_block, semantic_cue, shortcut,
-    suggestion_popover, url_host,
+    ChipAction, ChipLook, PopoverOptions, TEXTAREA_INSET, above, alt_key, chip_body, chip_button,
+    context_chip, ghost_button, ghost_tag_pill, kbd, meta, mod_key, plain_tip, quote_block,
+    suggestion_popover, tip, url_host,
 };
 use crate::state::capture::{CaptureEvent, CaptureStatus, QuickCapture};
 use crate::state::workspace::Workspace;
@@ -93,7 +93,8 @@ impl CaptureView {
             }
             state
         });
-        let context_input = cx.new(|cx| InputState::new(window, cx).placeholder("Tag or link…"));
+        let context_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add tag or link…"));
 
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.observe(&capture, |_, _, cx| cx.notify()));
@@ -577,8 +578,20 @@ struct SlipModel {
     active_context: Option<ActiveContext>,
     sticky: bool,
     armed_last: bool,
-    /// `Some(thinking)` when Jev is configured; `None` hides its status.
-    jev: Option<bool>,
+    /// Nothing written yet, so there is nothing to suggest from.
+    body_empty: bool,
+}
+
+impl SlipModel {
+    fn has_margin(&self) -> bool {
+        self.sticky
+            || self.active_context.is_some()
+            || self.clip_url.is_some()
+            || !(self.contexts.is_empty()
+                && self.inline_tags.is_empty()
+                && self.ghosts.is_empty()
+                && self.prose_urls.is_empty())
+    }
 }
 
 /// Key-cap followed by a muted verb: `[Ctrl+T] tag`.
@@ -592,14 +605,6 @@ fn hint(t: &SetonTheme, keys: impl Into<SharedString>, verb: &'static str) -> Di
         .child(meta(t).text_color(t.muted).child(verb))
 }
 
-fn attach_keys() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘⇧I"
-    } else {
-        "Ctrl+Shift+I"
-    }
-}
-
 fn clip_keys() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌥L"
@@ -608,30 +613,15 @@ fn clip_keys() -> &'static str {
     }
 }
 
-fn ghost_keys() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌥1–4"
-    } else {
-        "Alt 1–4"
-    }
-}
-
-/// A margin group caption: a small serif title and a faint count.
+/// A margin group caption: title and count.
 fn caption(t: &SetonTheme, title: &'static str, count: Option<usize>) -> Div {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(px(6.0))
-        .child(
-            div()
-                .font_family(t.prose_font.clone())
-                .italic()
-                .text_size(px(12.5))
-                .text_color(t.muted)
-                .child(title),
-        )
+        .child(meta(t).text_color(t.ink_soft).child(title))
         .when_some(count, |el, n| {
-            el.child(meta(t).text_color(t.faint).child(n.to_string()))
+            el.child(meta(t).text_color(t.muted).child(n.to_string()))
         })
 }
 
@@ -663,8 +653,7 @@ impl CaptureView {
         self.pasted_images.retain(|key, _| live.contains(key));
     }
 
-    /// An attached tag: a solid pill whose `×` surfaces on hover (or stays
-    /// lit while the pill is armed by Backspace).
+    /// An attached tag: a solid pill with its own remove button.
     fn render_tag_pill(
         &self,
         t: &SetonTheme,
@@ -679,25 +668,22 @@ impl CaptureView {
             .child(
                 chip_body(t, ("slip-tag-body", ix), false)
                     .pr(px(4.0))
-                    .child(div().text_color(t.accent).child("#"))
+                    .child(div().text_color(t.muted).child("#"))
                     .child(div().min_w_0().truncate().child(label.to_string())),
             )
             .child(
-                chip_button(t, ("slip-tag-x", ix), group.clone(), ChipAction::Remove)
-                    .ml(px(0.0))
-                    .when(!look.armed, |el| {
-                        el.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                chip_button(t, ("slip-tag-x", ix), group, ChipAction::Remove).on_click(
+                    cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.remove_context(ix, cx);
-                    })),
+                    }),
+                ),
             )
             .into_any_element()
     }
 
-    /// A `#tag` written in the prose: no frame, ink over a dashed rule, and a
-    /// pilcrow to say where it came from.
+    /// A `#tag` written in the prose: no frame and no remove
+    /// button, because the prose owns it.
     fn render_inline_tag(t: &SetonTheme, label: &str) -> AnyElement {
         div()
             .flex()
@@ -715,21 +701,13 @@ impl CaptureView {
                     .border_b_1()
                     .border_dashed()
                     .border_color(t.muted)
-                    .child(div().text_color(t.accent).opacity(0.7).child("#"))
+                    .child(div().text_color(t.muted).child("#"))
                     .child(div().max_w(px(150.0)).truncate().child(label.to_string())),
-            )
-            .child(
-                div()
-                    .font_family(t.prose_font.clone())
-                    .text_size(px(10.0))
-                    .text_color(t.faint)
-                    .mb(px(6.0))
-                    .child("¶"),
             )
             .into_any_element()
     }
 
-    /// One inferred tag, one keystroke away: `[Alt 1] #ghost ✦ 92%`.
+    /// One inferred tag, one keystroke away: `[Alt 1] #ghost`.
     fn render_ghost_row(
         &self,
         t: &SetonTheme,
@@ -737,22 +715,13 @@ impl CaptureView {
         ghost: &GhostTag,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let semantic = match ghost.reason {
-            GhostReason::Semantic(pct) => Some(pct),
-            _ => None,
-        };
         div()
             .flex()
             .items_center()
             .gap(px(6.0))
             .h(px(24.0))
             .min_w_0()
-            .child(
-                kbd(t, alt_key(ix + 1))
-                    .flex_none()
-                    .text_color(t.faint)
-                    .border_color(t.hairline),
-            )
+            .child(kbd(t, alt_key(ix + 1)).flex_none().text_color(t.muted))
             .child(
                 ghost_tag_pill(t, ("slip-ghost", ix), &ghost.label, ghost.strength)
                     .max_w(px(112.0))
@@ -760,12 +729,11 @@ impl CaptureView {
                         view.promote_ghost_slot(ix, cx);
                     })),
             )
-            .when_some(semantic, |el, pct| el.child(semantic_cue(t, pct)))
             .into_any_element()
     }
 
-    /// An attached link as a compact one-line card: click to open; copy and
-    /// remove surface on hover.
+    /// An attached link as a compact one-line card: click to open; copy
+    /// surfaces on hover.
     fn render_link_card(
         &self,
         t: &SetonTheme,
@@ -804,7 +772,7 @@ impl CaptureView {
             .cursor_pointer()
             .hover(move |s| s.border_color(rule).bg(bg))
             .on_click(cx.listener(move |view, _, _, cx| view.open_url(&open, cx)))
-            .child(div().flex_none().text_color(t.accent).child("↗"))
+            .child(div().flex_none().text_color(t.muted).child("↗"))
             .child(
                 div()
                     .flex()
@@ -818,37 +786,28 @@ impl CaptureView {
                             .truncate()
                             .child(title.clone().unwrap_or_else(|| host.clone())),
                     )
-                    .child(
-                        meta(t)
-                            .text_size(px(10.0))
-                            .text_color(t.faint)
-                            .truncate()
-                            .child(if pending {
-                                format!("{host} · fetching…")
-                            } else {
-                                host
-                            }),
-                    )
+                    .child(meta(t).truncate().child(if pending {
+                        format!("{host} · fetching title…")
+                    } else {
+                        host
+                    }))
                     .when_some(quote, |el, quote| el.child(quote_block(t, quote, 3))),
             )
             .child(
-                chip_button(t, ("slip-link-copy", ix), group.clone(), ChipAction::Copy)
-                    .mx(px(0.0))
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                chip_button(t, ("slip-link-copy", ix), group.clone(), ChipAction::Copy).on_click(
+                    cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.copy_url(&copy, cx);
-                    })),
+                    }),
+                ),
             )
             .child(
-                chip_button(t, ("slip-link-x", ix), group.clone(), ChipAction::Remove)
-                    .mx(px(0.0))
-                    .when(!armed, |el| {
-                        el.opacity(0.0).group_hover(group, |s| s.opacity(1.0))
-                    })
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                chip_button(t, ("slip-link-x", ix), group, ChipAction::Remove).on_click(
+                    cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.remove_context(ix, cx);
-                    })),
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -862,7 +821,7 @@ impl CaptureView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (open, pin) = (url.to_string(), url.to_string());
-        let (rule, fg, hover) = (t.rule, t.fg, t.hover);
+        let hover = t.hover;
         div()
             .id(("slip-prose-url", ix))
             .flex()
@@ -878,44 +837,30 @@ impl CaptureView {
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
             .on_click(cx.listener(move |view, _, _, cx| view.open_url(&open, cx)))
-            .child(div().flex_none().text_color(t.faint).child("¶"))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .italic()
                     .text_size(t.small_size)
                     .text_color(t.ink_soft)
                     .child(url_host(url)),
             )
             .child(
-                div()
-                    .id(("slip-prose-url-pin", ix))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .h(px(18.0))
-                    .px(px(6.0))
-                    .rounded(px(999.0))
-                    .border_1()
-                    .border_color(t.hairline)
-                    .font_family(t.mono_font.clone())
-                    .text_size(px(10.0))
-                    .text_color(t.muted)
-                    .hover(move |s| s.text_color(fg).border_color(rule))
+                ghost_button(t, ("slip-prose-url-pin", ix), "Pin")
+                    .text_size(t.meta_size)
+                    .tooltip(plain_tip("Attach this link to the note"))
                     .on_click(cx.listener(move |view, _, _, cx| {
                         cx.stop_propagation();
                         view.pin_prose_url(pin.clone(), cx);
-                    }))
-                    .child("pin"),
+                    })),
             )
             .into_any_element()
     }
 
     /// The URL sitting on the clipboard, offered quietly: click or `Alt+L`.
     fn render_clip_offer(&self, t: &SetonTheme, url: &str, cx: &mut Context<Self>) -> AnyElement {
-        let (accent, fg, accent_soft) = (t.accent, t.fg, t.accent_soft);
+        let (rule, fg, hover) = (t.rule, t.fg, t.hover);
         div()
             .id("slip-clip-offer")
             .flex()
@@ -930,17 +875,11 @@ impl CaptureView {
             .border_color(t.rule)
             .text_color(t.muted)
             .cursor_pointer()
-            .hover(move |s| s.border_color(accent).bg(accent_soft).text_color(fg))
+            .hover(move |s| s.border_color(rule).bg(hover).text_color(fg))
             .on_click(cx.listener(|view, _, _, cx| {
                 view.attach_clipboard_url(cx);
             }))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(t.accent)
-                    .opacity(0.8)
-                    .child("↗"),
-            )
+            .child(div().flex_none().child("↗"))
             .child(
                 div()
                     .flex_1()
@@ -949,11 +888,11 @@ impl CaptureView {
                     .text_size(t.small_size)
                     .child(url_host(url)),
             )
-            .child(kbd(t, clip_keys()).flex_none().text_color(t.faint))
+            .child(kbd(t, clip_keys()).flex_none().text_color(t.muted))
             .into_any_element()
     }
 
-    /// An attached image as a small plate with a hover `×`.
+    /// An attached image as a small thumbnail with a remove button.
     fn render_stamp(
         &mut self,
         t: &SetonTheme,
@@ -974,7 +913,7 @@ impl CaptureView {
             .group(group.clone())
             .relative()
             .flex_none()
-            .size(px(42.0))
+            .size(px(52.0))
             .rounded(px(3.0))
             .overflow_hidden()
             .bg(t.raised)
@@ -995,14 +934,9 @@ impl CaptureView {
                     .right(px(1.0))
                     .rounded(px(999.0))
                     .bg(t.raised)
-                    .when(!armed, |el| {
-                        el.opacity(0.0)
-                            .group_hover(group.clone(), |s| s.opacity(1.0))
-                    })
                     .child(
                         chip_button(t, ("slip-stamp-x", ix), group, ChipAction::Remove)
-                            .size(px(16.0))
-                            .mx(px(0.0))
+                            .size(px(20.0))
                             .on_click(cx.listener(move |view, _, _, cx| {
                                 cx.stop_propagation();
                                 view.remove_context(ix, cx);
@@ -1048,7 +982,6 @@ impl CaptureView {
         saving: bool,
         status: CaptureStatus,
         composing: bool,
-        m: &SlipModel,
     ) -> Div {
         let row = div()
             .flex()
@@ -1057,9 +990,7 @@ impl CaptureView {
             .min_w_0()
             .overflow_hidden();
         if saving {
-            return row
-                .child(div().size(px(6.0)).rounded(px(999.0)).bg(t.accent))
-                .child(meta(t).text_color(t.ink_soft).child("Saving…"));
+            return row.child(meta(t).text_color(t.ink_soft).child("Saving…"));
         }
         match status {
             // Warnings read like a highlighter stroke across the margin.
@@ -1093,31 +1024,9 @@ impl CaptureView {
                 .child(hint(t, "↵", "add"))
                 .child(hint(t, "Tab", "accept"))
                 .child(hint(t, "↑↓", "choose"))
-                .child(hint(t, "Esc", "back to prose")),
-            CaptureStatus::Idle => {
-                // Contextual: only offer the keys that would do something now.
-                let mut hints = vec![hint(t, "#word", "tag inline")];
-                if !m.ghosts.is_empty() {
-                    hints.push(hint(t, ghost_keys(), "keep"));
-                }
-                if m.active_context.as_ref().is_some_and(|a| a.quote.is_none()) {
-                    hints.push(hint(
-                        t,
-                        if cfg!(target_os = "macos") {
-                            "⌥C"
-                        } else {
-                            "Alt C"
-                        },
-                        "pin source",
-                    ));
-                }
-                if m.clip_url.is_some() {
-                    hints.push(hint(t, clip_keys(), "link"));
-                }
-                hints.push(hint(t, attach_keys(), "image"));
-                hints.push(hint(t, "Esc", "close"));
-                row.gap(px(14.0)).children(hints.into_iter().take(4))
-            }
+                .child(hint(t, "Esc", "back to note")),
+            // The window has no title bar, so this is the one key worth showing.
+            CaptureStatus::Idle => row.child(hint(t, "Esc", "close")),
         }
     }
 
@@ -1137,7 +1046,7 @@ impl CaptureView {
                 .flex_none()
                 .items_center()
                 .gap(px(6.0))
-                .child(div().text_color(t.faint).child(g.suffix.clone()))
+                .child(div().text_color(t.muted).child(g.suffix.clone()))
                 .child(kbd(t, "Tab"))
         });
         let popover =
@@ -1152,7 +1061,7 @@ impl CaptureView {
             .mx(px(20.0))
             .border_t_1()
             .border_color(t.hairline)
-            .child(div().flex_none().text_color(t.accent).child("+"))
+            .child(div().flex_none().text_color(t.muted).child("+"))
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.context_input)
@@ -1162,12 +1071,12 @@ impl CaptureView {
                         .px_0(),
                 ),
             )
-            .child(kbd(t, "Esc").flex_none().text_color(t.faint))
+            .child(kbd(t, "Esc").flex_none().text_color(t.muted))
             .children(popover)
     }
 
     /// Dashed card for the detected active window/video/webpage/PDF/Zotero source.
-    /// Click or press `Alt+C` to pin it onto the note; hover `×` to dismiss.
+    /// Click or press `Alt+C` to pin it onto the note; `×` to dismiss.
     /// A highlighted passage is linked on save already, so it reads as attached.
     fn render_active_context_offer(
         &self,
@@ -1178,7 +1087,7 @@ impl CaptureView {
         let glyph = match active.kind {
             ActiveContextKind::Video => "▶",
             ActiveContextKind::Webpage => "↗",
-            ActiveContextKind::Document => "¶",
+            ActiveContextKind::Document => "≡",
             ActiveContextKind::Zotero => "§",
             ActiveContextKind::Window => "□",
         };
@@ -1188,12 +1097,10 @@ impl CaptureView {
             "Alt C"
         };
         let (hover, rule, fg, danger) = (t.hover, t.rule, t.fg, t.danger);
-        let group = SharedString::from("slip-active-ctx");
         let linked = active.quote.is_some();
 
         div()
             .id("slip-active-context")
-            .group(group.clone())
             .flex()
             .flex_col()
             .gap(px(3.0))
@@ -1231,8 +1138,8 @@ impl CaptureView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .text_size(px(11.0))
-                                    .text_color(t.accent)
+                                    .text_size(px(12.0))
+                                    .text_color(t.muted)
                                     .child(glyph),
                             )
                             .child(
@@ -1250,15 +1157,16 @@ impl CaptureView {
                             .flex_none()
                             .items_center()
                             .gap(px(4.0))
-                            .when(!linked, |el| el.child(kbd(t, keycap).text_color(t.faint)))
+                            .when(!linked, |el| el.child(kbd(t, keycap).text_color(t.muted)))
                             .child(
                                 div()
                                     .id("slip-active-ctx-dismiss")
-                                    .px(px(2.0))
-                                    .text_size(t.meta_size)
-                                    .text_color(t.faint)
-                                    .opacity(0.0)
-                                    .group_hover(group, |s| s.opacity(1.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(24.0))
+                                    .mr(px(-6.0))
+                                    .text_color(t.muted)
                                     .hover(move |s| s.text_color(danger))
                                     .on_click(cx.listener(|view, _, _, cx| {
                                         cx.stop_propagation();
@@ -1359,7 +1267,7 @@ impl CaptureView {
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(caption(t, "perhaps…", None))
+                .child(caption(t, "Suggested", None))
                 .children(rows)
         });
         let links_group = (!links.is_empty()).then(|| {
@@ -1392,58 +1300,24 @@ impl CaptureView {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .child(caption(t, "Plates", Some(n)))
+                .child(caption(t, "Images", Some(n)))
                 .child(div().flex().flex_wrap().gap(px(6.0)).children(stamps))
         });
-        let quiet = active_group.is_none()
-            && tags_group.is_none()
-            && ghosts_group.is_none()
-            && links_group.is_none()
-            && plates_group.is_none();
-        let empty_note = quiet.then(|| {
-            div()
-                .pt(px(2.0))
-                .font_family(t.prose_font.clone())
-                .italic()
-                .text_size(px(12.5))
-                .line_height(relative(1.55))
-                .text_color(t.faint)
-                .child("Write a #tag inline, or paste a link — the margin gathers what the note implies.")
+        // ── header: title, Suggest, and Sticky while it is on ──
+        let sticky_toggle = m.sticky.then(|| {
+            ghost_button(t, "slip-sticky", "Sticky")
+                .text_size(t.meta_size)
+                .bg(t.accent_soft)
+                .text_color(t.fg)
+                .tooltip(tip(
+                    "Tags stay for the next note. Click to turn off.",
+                    CaptureToggleSticky,
+                    "QuickCapture",
+                ))
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.capture.update(cx, |c, cx| c.toggle_sticky(cx));
+                }))
         });
-
-        // ── header: title, Jev's whisper, and the sticky toggle ──
-        let sticky = m.sticky;
-        let (fg, accent) = (t.fg, t.accent);
-        let sticky_pill = div()
-            .id("slip-sticky")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(5.0))
-            .h(px(20.0))
-            .px(px(7.0))
-            .rounded(px(999.0))
-            .font_family(t.mono_font.clone())
-            .text_size(px(10.5))
-            .cursor_pointer()
-            .map(|el| {
-                if sticky {
-                    el.bg(t.accent_soft).text_color(accent)
-                } else {
-                    el.text_color(t.faint).hover(move |s| s.text_color(fg))
-                }
-            })
-            .child(div().size(px(6.0)).rounded(px(999.0)).map(|d| {
-                if sticky {
-                    d.bg(accent)
-                } else {
-                    d.border_1().border_color(t.muted)
-                }
-            }))
-            .child("sticky")
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.capture.update(cx, |c, cx| c.toggle_sticky(cx));
-            }));
         let header = div()
             .flex()
             .flex_none()
@@ -1452,80 +1326,32 @@ impl CaptureView {
             .gap(px(6.0))
             .h(px(38.0))
             .pl(px(MARGIN_PAD))
-            .pr(px(MARGIN_PAD - 7.0))
-            .child(
-                div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_family(t.prose_font.clone())
-                            .italic()
-                            .text_size(px(14.0))
-                            .text_color(t.ink_soft)
-                            .child("Margin"),
-                    )
-                    .child(
-                        div()
-                            .id("slip-suggest")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(999.0))
-                            .cursor_pointer()
-                            .hover({
-                                let hover = t.hover;
-                                move |s| s.bg(hover)
-                            })
-                            .on_click(cx.listener(|view, _, window, cx| {
-                                view.on_suggest_marginalia(&SuggestMarginalia, window, cx);
-                            }))
-                            .child(match m.jev {
-                                Some(true) => jev_status(t, "slip-jev", true),
-                                Some(false) => meta(t)
-                                    .text_color(t.muted)
-                                    .child("✦ Suggest")
-                                    .into_any_element(),
-                                None => meta(t)
-                                    .text_color(t.muted)
-                                    .child("Suggest")
-                                    .into_any_element(),
-                            }),
-                    ),
-            )
-            .child(sticky_pill);
-
-        // ── foot: the quiet way into the composer ──
-        let (hover, muted) = (t.hover, t.muted);
-        let open = self.composer_open;
-        let trigger = div()
-            .id("slip-compose")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_between()
-            .h(px(30.0))
-            .px(px(MARGIN_PAD))
-            .border_t_1()
-            .border_color(t.hairline)
-            .text_size(t.small_size)
-            .text_color(if open { t.accent } else { t.faint })
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover).text_color(muted))
-            .on_click(cx.listener(|view, _, window, cx| view.open_composer(window, cx)))
+            .pr(px(MARGIN_PAD - 8.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(div().text_color(t.accent).child("+"))
-                    .child("tag or link"),
+                    .gap(px(4.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(t.small_size)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child("Margin"),
+                    )
+                    .when(!m.body_empty, |el| {
+                        el.child(
+                            ghost_button(t, "slip-suggest", "Suggest")
+                                .text_size(t.meta_size)
+                                .tooltip(tip("Suggest tags", SuggestMarginalia, "QuickCapture"))
+                                .on_click(cx.listener(|view, _, window, cx| {
+                                    view.on_suggest_marginalia(&SuggestMarginalia, window, cx);
+                                })),
+                        )
+                    }),
             )
-            .child(kbd(t, shortcut("T")).text_color(t.faint));
+            .children(sticky_toggle);
 
         div()
             .flex()
@@ -1550,13 +1376,11 @@ impl CaptureView {
                     .overflow_y_scroll()
                     .track_scroll(&self.margin_scroll)
                     .children(active_group)
-                    .children(tags_group)
-                    .children(ghosts_group)
                     .children(links_group)
                     .children(plates_group)
-                    .children(empty_note),
+                    .children(tags_group)
+                    .children(ghosts_group),
             )
-            .child(trigger)
     }
 }
 
@@ -1589,10 +1413,9 @@ impl Render for CaptureView {
             active_context: capture.active_context().cloned(),
             sticky,
             armed_last: draft.is_last_chip_armed(),
-            jev: draft.is_jev_configured(cx).then(|| draft.is_jev_thinking()),
+            body_empty,
         };
 
-        let body_focused = self.body_input.read(cx).focus_handle(cx).is_focused(window);
         let context_focused = self
             .context_input
             .read(cx)
@@ -1606,39 +1429,25 @@ impl Render for CaptureView {
 
         self.prune_pasted_images(&model.contexts);
 
-        // ── the writing slip: serif prose with an ink spine lit on focus ──
-        let body = self
-            .body_slot()
-            .relative()
-            .flex_1()
-            .min_h(px(64.0))
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(20.0))
-                    .bottom(px(12.0))
-                    .w(px(3.0))
-                    .bg(if body_focused { t.accent } else { t.hairline }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(16.0))
-                    .bottom(px(8.0))
-                    .left(px(20.0))
-                    .right(px(18.0))
-                    .font_family(t.prose_font.clone())
-                    .child(
-                        Textarea::new(&self.body_input)
-                            .appearance(false)
-                            .h_full()
-                            .text_size(px(17.0))
-                            .line_height(relative(1.55))
-                            .text_color(t.fg)
-                            .p_0(),
-                    ),
-            );
+        // ── the writing slip: serif prose and nothing else ──
+        let body = self.body_slot().relative().flex_1().min_h(px(64.0)).child(
+            div()
+                .absolute()
+                .top(px(16.0))
+                .bottom(px(8.0))
+                .left(px(20.0 - TEXTAREA_INSET))
+                .right(px(20.0 - TEXTAREA_INSET))
+                .font_family(t.prose_font.clone())
+                .child(
+                    Textarea::new(&self.body_input)
+                        .appearance(false)
+                        .h_full()
+                        .text_size(px(17.0))
+                        .line_height(relative(1.55))
+                        .text_color(t.fg)
+                        .p_0(),
+                ),
+        );
 
         let composer = self.composer_open.then(|| {
             let (belt, ghost) = if context_focused {
@@ -1657,7 +1466,7 @@ impl Render for CaptureView {
             .flex_none()
             .items_center()
             .gap(px(7.0))
-            .h(px(22.0))
+            .h(px(26.0))
             .px(px(8.0))
             .rounded(t.radius_sm)
             .text_size(t.small_size)
@@ -1676,13 +1485,34 @@ impl Render for CaptureView {
             .items_center()
             .justify_between()
             .gap(px(12.0))
-            .h(px(30.0))
+            .h(px(36.0))
             .pl(px(20.0))
             .pr(px(8.0))
             .border_t_1()
             .border_color(t.hairline)
-            .child(self.render_status(&t, saving, status, context_focused, &model))
-            .child(save);
+            .child(self.render_status(&t, saving, status, context_focused))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(
+                        ghost_button(&t, "capture-tag", "Tag")
+                            .tooltip(tip("Add a tag or link", FocusContextInput, "QuickCapture"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.open_composer(window, cx);
+                            })),
+                    )
+                    .child(
+                        ghost_button(&t, "capture-image", "Attach image")
+                            .tooltip(tip("Attach image", AttachImage, "QuickCapture"))
+                            .on_click(cx.listener(|view, _, window, cx| {
+                                view.on_attach_image(&AttachImage, window, cx);
+                            })),
+                    )
+                    .child(save),
+            );
 
         let slip = div()
             .flex()
@@ -1693,7 +1523,10 @@ impl Render for CaptureView {
             .child(body)
             .children(composer)
             .child(footer);
-        let margin = self.render_margin(&t, &model, cx);
+        // Just the slip to write on until there is something to put beside it.
+        let margin = model
+            .has_margin()
+            .then(|| self.render_margin(&t, &model, cx));
 
         self.wire_root(div().id("quick-capture-root"), cx)
             .size_full()
@@ -1705,6 +1538,6 @@ impl Render for CaptureView {
             .border_1()
             .border_color(t.rule)
             .child(slip)
-            .child(margin)
+            .children(margin)
     }
 }

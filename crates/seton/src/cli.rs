@@ -13,6 +13,8 @@ pub enum Command {
     CloseCapture,
     /// Spawned by browsers for the Seton extension, never by hand.
     NativeHost,
+    /// Local MCP server over stdin/stdout, started by agents such as Claude Code.
+    Mcp,
     Help,
     Version,
 }
@@ -40,11 +42,13 @@ pub fn usage_text() -> &'static str {
     "Usage:
   seton
   seton capture [OPTIONS]
+  seton mcp
   seton --help | --version
 
 Commands:
   (default)       Open or focus the main Seton window
   capture         Summon the floating quick-capture overlay bar
+  mcp             Local MCP server (stdio) that lets agents read and tag notes
 
 Capture options:
   --toggle        Toggle the overlay (close if focused, otherwise open) [default when no prefill]
@@ -82,6 +86,14 @@ where
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" => Ok(Command::Version),
         "capture" => parse_capture_args(iter),
+        "mcp" => match iter.next() {
+            None => Ok(Command::Mcp),
+            Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help),
+            Some(arg) => Err(UsageError::new(format!(
+                "unknown option for `seton mcp`: {}",
+                arg.to_string_lossy()
+            ))),
+        },
         // Browsers append their own arguments (manifest path, extension origin).
         "native-host" => Ok(Command::NativeHost),
         other => Err(UsageError::new(format!(
@@ -176,6 +188,9 @@ mod tests {
             parse(&["seton", "native-host", "/manifest.json", "seton@x"]).unwrap(),
             Command::NativeHost
         );
+        assert_eq!(parse(&["seton", "mcp"]).unwrap(), Command::Mcp);
+        assert_eq!(parse(&["seton", "mcp", "--help"]).unwrap(), Command::Help);
+        assert!(parse(&["seton", "mcp", "--port"]).is_err());
     }
 
     #[test]

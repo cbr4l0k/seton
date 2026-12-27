@@ -1,16 +1,17 @@
-//! Settings drawer: save behaviour, link-title maintenance, tag renaming,
+//! Settings drawer: connecting agents, link-title maintenance, tag renaming,
 //! and a shortcut reference.
 
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, ease_out_quint, px,
+    Animation, AnimationExt, ClipboardItem, Context, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement, Styled, Window, div, ease_out_quint,
+    px,
 };
 use gpui_component::input::Input;
 
 use super::SetonShell;
-use super::widgets::{eyebrow, ghost_button, kbd, meta, rule, shortcut, switch};
+use super::widgets::{eyebrow, ghost_button, kbd, meta, rule, shortcut};
 use crate::bridge::CoreHandle;
 use crate::theme::SetonTheme;
 
@@ -21,7 +22,6 @@ impl SetonShell {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = SetonTheme::get(cx).clone();
-        let analysis = self.draft(cx).read(cx).request_analysis_after_save();
         let tags = self.library(cx).read(cx).editable_text_contexts().to_vec();
         let vault = CoreHandle::get(cx).paths().data_dir.display().to_string();
         let renaming = self.renaming.clone();
@@ -34,60 +34,88 @@ impl SetonShell {
                 .child(eyebrow(&t, title))
         };
 
-        let writing = section("Writing").child(
-            div()
-                .id("toggle-analysis")
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(16.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.draft(cx)
-                        .update(cx, |d, cx| d.set_request_analysis_after_save(!analysis, cx));
-                }))
-                .child(
+        // Runs this very binary, so it works even when `seton` is not on PATH.
+        let binary = std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| "seton".into());
+        let agents = section("Agents")
+            .child(div().text_size(t.small_size).text_color(t.muted).child(
+                "Let a local agent read your notes, tag them and mark them reviewed. \
+                         It can't write, edit or delete notes. Run the command for your tool \
+                         once in a terminal. In T3 Code, add it as an MCP server command.",
+            ))
+            .children(
+                [
+                    (
+                        "Claude Code",
+                        format!("claude mcp add --scope user seton -- \"{binary}\" mcp"),
+                    ),
+                    ("Codex", format!("codex mcp add seton -- \"{binary}\" mcp")),
+                    ("T3 Code and other apps", format!("\"{binary}\" mcp")),
+                ]
+                .into_iter()
+                .map(|(name, command)| {
+                    let copied = command.clone();
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
-                        .child("Request analysis after save")
+                        .gap(px(4.0))
                         .child(
                             div()
-                                .text_size(t.small_size)
-                                .text_color(t.muted)
-                                .child("Marks each saved note for later analysis."),
-                        ),
-                )
-                .child(switch(&t, analysis)),
-        );
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(name)
+                                .child(
+                                    ghost_button(
+                                        &t,
+                                        SharedString::from(format!("copy-{name}")),
+                                        "Copy",
+                                    )
+                                    .mr(px(-8.0))
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copied.clone(),
+                                            ));
+                                            this.workspace.update(cx, |ws, cx| {
+                                                ws.show_toast("Command copied", cx)
+                                            });
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            meta(&t)
+                                .font_family(t.mono_font.clone())
+                                .text_color(t.ink_soft)
+                                .child(command),
+                        )
+                }),
+            );
 
-        let links =
-            section("Link titles")
+        let links = section("Link titles").child(
+            div()
+                .flex()
+                .gap(px(6.0))
+                .ml(px(-8.0))
                 .child(
-                    div()
-                        .text_size(t.small_size)
-                        .text_color(t.muted)
-                        .child("Titles for attached links are fetched in the background."),
+                    ghost_button(&t, "retry-failed", "Retry failed").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.library(cx)
+                                .update(cx, |l, cx| l.refresh_failed_url_titles(cx));
+                        },
+                    )),
                 )
                 .child(
-                    div()
-                        .flex()
-                        .gap(px(6.0))
-                        .ml(px(-8.0))
-                        .child(ghost_button(&t, "retry-failed", "Retry failed").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.library(cx)
-                                    .update(cx, |l, cx| l.refresh_failed_url_titles(cx));
-                            }),
-                        ))
-                        .child(ghost_button(&t, "refetch-all", "Refetch all").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.library(cx)
-                                    .update(cx, |l, cx| l.refresh_all_url_titles(cx));
-                            }),
-                        )),
-                );
+                    ghost_button(&t, "refetch-all", "Refetch all").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.library(cx)
+                                .update(cx, |l, cx| l.refresh_all_url_titles(cx));
+                        },
+                    )),
+                ),
+        );
 
         let tag_rows = tags.into_iter().map(|tag| {
             let is_renaming = renaming.as_deref() == Some(tag.id.as_str());
@@ -130,7 +158,7 @@ impl SetonShell {
                             .flex()
                             .gap(px(6.0))
                             .min_w_0()
-                            .child(div().text_color(t.accent).child("#"))
+                            .child(div().text_color(t.muted).child("#"))
                             .child(div().truncate().child(tag.label.clone())),
                     )
                     .child(
@@ -139,7 +167,7 @@ impl SetonShell {
                             .items_center()
                             .gap(px(10.0))
                             .child(meta(&t).child(tag.use_count.to_string()))
-                            .child(meta(&t).text_color(t.faint).child("rename")),
+                            .child(meta(&t).text_color(t.muted).child("Rename")),
                     )
                     .into_any_element()
             }
@@ -154,34 +182,51 @@ impl SetonShell {
             )
             .children(tag_rows);
 
-        let groups: [(&str, Vec<(&str, String)>); 3] = [
+        let alt = |key: &str| {
+            if cfg!(target_os = "macos") {
+                format!("⌥{key}")
+            } else {
+                format!("Alt+{key}")
+            }
+        };
+        let groups: [(&str, Vec<(&str, String)>); 4] = [
             (
                 "Writing",
                 vec![
                     ("Save note", shortcut("Enter")),
                     ("New note", shortcut("N")),
-                    ("Write / Read (Markdown)", shortcut("E")),
+                    ("Switch Write / Read", shortcut("E")),
                     ("Add tag or link", shortcut("T")),
                     ("Attach image", shortcut("Shift+I")),
+                    ("Attach link from clipboard", alt("L")),
+                    ("Keep tags for the next note", shortcut("P")),
                     ("Export selected", shortcut("Shift+E")),
                 ],
             ),
             (
-                "Notes rail",
+                "Notes list",
                 vec![
                     ("Open note 1–10 (hold to see)", shortcut("1…0")),
                     ("Search", shortcut("K")),
                     ("Move through the list", "↑ ↓".into()),
                     ("Open highlighted note", "↵".into()),
                     ("Clear search, then back", "Esc".into()),
-                    ("Clear day or tag filter", "Esc".into()),
+                    ("Clear the list's filter", "Esc".into()),
                     ("Show / hide notes", shortcut("B")),
+                ],
+            ),
+            (
+                "Margin",
+                vec![
+                    ("Show / hide margin", shortcut("M")),
+                    ("Find related notes and tags", alt("S")),
+                    ("Add suggested tag 1–5", alt("1…5")),
                 ],
             ),
             (
                 "Views",
                 vec![
-                    ("Concept map", shortcut("G")),
+                    ("Map", shortcut("G")),
                     ("Calendar", shortcut("D")),
                     ("Calendar: move by day / week", "← → ↑ ↓".into()),
                     ("Calendar: month", "PgUp PgDn".into()),
@@ -198,7 +243,7 @@ impl SetonShell {
                     .flex()
                     .flex_col()
                     .gap(px(7.0))
-                    .child(meta(&t).text_color(t.faint).child(group))
+                    .child(meta(&t).text_color(t.muted).child(group))
                     .children(keys.into_iter().map(|(what, key)| {
                         div()
                             .flex()
@@ -212,7 +257,12 @@ impl SetonShell {
                     }))
             }));
 
-        let vault_section = section("Vault").child(meta(&t).text_color(t.ink_soft).child(vault));
+        let vault_section = section("Vault").child(
+            meta(&t)
+                .font_family(t.mono_font.clone())
+                .text_color(t.ink_soft)
+                .child(vault),
+        );
 
         let drawer = div()
             .id("settings-drawer")
@@ -239,8 +289,8 @@ impl SetonShell {
                     .h(px(56.0))
                     .child(
                         div()
-                            .font_family(t.prose_font.clone())
-                            .text_size(px(20.0))
+                            .text_size(px(16.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("Settings"),
                     )
                     .child(
@@ -263,7 +313,7 @@ impl SetonShell {
                     .px(px(24.0))
                     .py(px(20.0))
                     .gap(px(28.0))
-                    .child(writing)
+                    .child(agents)
                     .child(links)
                     .child(tags_section)
                     .child(shortcuts)

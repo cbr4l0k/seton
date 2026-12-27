@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
-use chrono::{Local, NaiveDate};
+use chrono::NaiveDate;
 use gpui::{Context, EventEmitter, Task};
 use seton_core::logic::format::upsert_history_item;
 use seton_core::{
     DEFAULT_RECENT_LIMIT, EditableTextContext, KnownTextContext, NoteDetail, NoteSearchResult,
     RailSource, RecentNote, TextContextRelationship, UrlLabelLookup, WorkspaceBootstrap,
-    local_date_of, move_index,
+    move_index,
 };
 
 use crate::bridge::CoreHandle;
@@ -39,6 +39,11 @@ pub struct Library {
     day_loading: bool,
     day_generation: u64,
     day_task: Option<Task<()>>,
+    /// The rail lists only notes no agent (or the writer) has reviewed yet.
+    unreviewed_only: bool,
+    unreviewed_notes: Vec<RecentNote>,
+    unreviewed_count: u32,
+    unreviewed_task: Option<Task<()>>,
     known_text_contexts: Vec<KnownTextContext>,
     text_context_relationships: Vec<TextContextRelationship>,
     editable_text_contexts: Vec<EditableTextContext>,
@@ -75,6 +80,10 @@ impl Library {
             day_loading: false,
             day_generation: 0,
             day_task: None,
+            unreviewed_only: false,
+            unreviewed_notes: Vec::new(),
+            unreviewed_count: 0,
+            unreviewed_task: None,
             known_text_contexts: Vec::new(),
             text_context_relationships: Vec::new(),
             editable_text_contexts: Vec::new(),
@@ -100,12 +109,13 @@ impl Library {
         &self.search_results
     }
 
-    /// Which list the notes rail shows: `Search > Day > Tag > Recent`.
+    /// Which list the notes rail shows: `Search > Day > Tag > Unreviewed > Recent`.
     pub fn rail_source(&self) -> RailSource {
         RailSource::resolve(
             &self.query,
             self.day_filter.is_some(),
             !self.active_filter_labels.is_empty(),
+            self.unreviewed_only,
         )
     }
 
@@ -119,6 +129,7 @@ impl Library {
             RailSource::Search => self.search_results.iter().map(|r| r.id.as_str()).collect(),
             RailSource::Day => ids(&self.day_notes),
             RailSource::Tag => ids(&self.filtered_notes),
+            RailSource::Unreviewed => ids(&self.unreviewed_notes),
             RailSource::Recent => ids(&self.recent),
         }
     }
@@ -181,6 +192,19 @@ impl Library {
         self.day_loading
     }
 
+    pub fn is_unreviewed_only(&self) -> bool {
+        self.unreviewed_only
+    }
+
+    pub fn unreviewed_notes(&self) -> &[RecentNote] {
+        &self.unreviewed_notes
+    }
+
+    /// Unreviewed notes in the whole vault.
+    pub fn unreviewed_count(&self) -> u32 {
+        self.unreviewed_count
+    }
+
     pub fn known_text_contexts(&self) -> &[KnownTextContext] {
         &self.known_text_contexts
     }
@@ -199,6 +223,7 @@ impl Library {
 
     pub fn apply_bootstrap(&mut self, data: WorkspaceBootstrap, cx: &mut Context<Self>) {
         self.recent = data.history;
+        self.unreviewed_count = data.unreviewed_count;
         self.known_text_contexts = data.known_text_contexts;
         self.text_context_relationships = data.text_context_relationships;
         self.editable_text_contexts = data.editable_text_contexts;
@@ -209,34 +234,79 @@ impl Library {
 
     pub fn upsert_saved_note(&mut self, saved: &NoteDetail, cx: &mut Context<Self>) {
         upsert_history_item(&mut self.recent, saved, DEFAULT_RECENT_LIMIT as usize);
+        self.refresh(cx);
+        cx.emit(LibraryEvent::ResultsChanged);
+        cx.notify();
+    }
+
+    /// Re-reads tags, counts and whichever filtered lists are active.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_metadata(cx);
         if !self.query.trim().is_empty() {
-            let q = self.query.clone();
-            self.set_query(q, cx);
+            self.set_query(self.query.clone(), cx);
         }
         if !self.active_filter_labels.is_empty() {
-            let labels = self.active_filter_labels.clone();
-            self.set_filter(labels, cx);
+            self.set_filter(self.active_filter_labels.clone(), cx);
         }
-        if let Some(day) = self.day_filter
-            && local_date_of(&saved.created_at, &Local) == Some(day)
-        {
-            self.set_day_filter(Some(day), cx);
+        if self.day_filter.is_some() {
+            self.set_day_filter(self.day_filter, cx);
+        }
+        if self.unreviewed_only {
+            self.load_unreviewed(cx);
+        }
+    }
+
+    /// Narrows the rail to unreviewed notes, or back to recent ones.
+    pub fn set_unreviewed_only(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.unreviewed_only == on {
+            return;
+        }
+        self.unreviewed_only = on;
+        self.rail_cursor = None;
+        if on {
+            self.load_unreviewed(cx);
+        } else {
+            self.unreviewed_task = None;
+            self.unreviewed_notes.clear();
         }
         cx.emit(LibraryEvent::ResultsChanged);
         cx.notify();
+    }
+
+    fn load_unreviewed(&mut self, cx: &mut Context<Self>) {
+        let core = CoreHandle::get(cx);
+        self.unreviewed_task = Some(cx.spawn(async move |this, cx| {
+            let result = core.list_unreviewed_notes().await;
+            let _ = this.update(cx, |lib, cx| {
+                match result {
+                    Ok(found) => {
+                        lib.unreviewed_notes = found.notes;
+                        lib.unreviewed_count = found.total;
+                        lib.clamp_rail_cursor();
+                        cx.emit(LibraryEvent::ResultsChanged);
+                    }
+                    Err(err) => cx.emit(LibraryEvent::Error(err.to_string())),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn clamp_rail_cursor(&mut self) {
+        self.rail_cursor = move_index(self.rail_cursor, 0, self.rail_note_ids().len());
     }
 
     pub fn remove_deleted_note(&mut self, note_id: &str, cx: &mut Context<Self>) {
         self.recent.retain(|n| n.id != note_id);
         self.search_results.retain(|n| n.id != note_id);
         self.filtered_notes.retain(|n| n.id != note_id);
+        self.unreviewed_notes.retain(|n| n.id != note_id);
         let before = self.day_notes.len();
         self.day_notes.retain(|n| n.id != note_id);
         if self.day_notes.len() < before {
             self.day_total = self.day_total.saturating_sub(1);
         }
-        self.rail_cursor = move_index(self.rail_cursor, 0, self.rail_note_ids().len());
+        self.clamp_rail_cursor();
         self.refresh_metadata(cx);
         cx.emit(LibraryEvent::ResultsChanged);
         cx.notify();
@@ -268,7 +338,7 @@ impl Library {
                 match result {
                     Ok(hits) => {
                         lib.search_results = hits;
-                        lib.rail_cursor = None;
+                        lib.clamp_rail_cursor();
                         cx.emit(LibraryEvent::ResultsChanged);
                     }
                     Err(err) => cx.emit(LibraryEvent::Error(err.to_string())),
@@ -280,8 +350,10 @@ impl Library {
     }
 
     pub fn set_filter(&mut self, labels: Vec<String>, cx: &mut Context<Self>) {
+        // A refresh of the same filter keeps the current list on screen.
         if self.active_filter_labels != labels {
             self.rail_cursor = None;
+            self.filter_loading = true;
         }
         self.active_filter_labels = labels.clone();
         self.filter_generation = self.filter_generation.wrapping_add(1);
@@ -296,7 +368,6 @@ impl Library {
             return;
         }
 
-        self.filter_loading = true;
         let core = CoreHandle::get(cx);
         self.filter_task = Some(cx.spawn(async move |this, cx| {
             let result = core.filter_notes_by_text_contexts(labels).await;
@@ -337,6 +408,7 @@ impl Library {
     pub fn set_day_filter(&mut self, day: Option<NaiveDate>, cx: &mut Context<Self>) {
         if self.day_filter != day {
             self.rail_cursor = None;
+            self.day_loading = true;
         }
         self.day_filter = day;
         self.day_generation = self.day_generation.wrapping_add(1);
@@ -352,7 +424,6 @@ impl Library {
             return;
         };
 
-        self.day_loading = true;
         let core = CoreHandle::get(cx);
         self.day_task = Some(cx.spawn(async move |this, cx| {
             let result = core.filter_notes_by_day(day).await;

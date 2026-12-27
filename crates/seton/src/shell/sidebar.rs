@@ -6,17 +6,19 @@ use std::time::Duration;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, Context, Div, HighlightStyle, InteractiveElement,
-    IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Window, div, ease_out_quint, px,
+    IntoElement, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    StyledText, Window, div, ease_out_quint, px,
 };
 use gpui_component::input::Input;
 use seton_core::logic::format::format_history_timestamp;
 use seton_core::{HighlightedText, RailSource, RecentNote, slot_label};
 
 use super::calendar::day_caption;
-use super::widgets::{check_box, eyebrow, ghost_button, kbd, meta, mod_key, shortcut};
+use super::widgets::{
+    check_box, eyebrow, ghost_button, kbd, meta, mod_key, plain_tip, shortcut, tip,
+};
 use super::{SetonShell, SidebarTab};
-use crate::actions::{ToggleCalendar, ToggleGraph, ToggleSettings};
+use crate::actions::{ToggleCalendar, ToggleGraph, ToggleSettings, ToggleSidebar};
 use crate::state::workspace::ActivePane;
 use crate::theme::SetonTheme;
 
@@ -27,6 +29,8 @@ struct Row {
     preview: HighlightedText,
     date: String,
     tags: Vec<HighlightedText>,
+    /// Marked with a dot, except where every row would carry one.
+    unreviewed: bool,
 }
 
 /// Rows for a plain note list; `by_created` dates rows by creation so they agree
@@ -47,15 +51,28 @@ fn note_rows(notes: &[RecentNote], by_created: bool) -> Vec<Row> {
                 .iter()
                 .map(HighlightedText::plain)
                 .collect(),
+            unreviewed: !n.reviewed,
         })
         .collect()
 }
 
+/// A list caption with an optional control at its right edge.
+fn caption_row(caption: Div, control: Option<Stateful<Div>>, t: &SetonTheme) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .min_h(px(26.0))
+        .child(caption)
+        .children(control.map(|c| c.mr(px(-8.0)).text_size(t.meta_size)))
+        .into_any_element()
+}
+
 /// Quick-open keycap shown on the first ten rows while the primary modifier
-/// is held: a small mono digit with a heavier bottom edge, like a real key.
+/// is held: a small digit with a heavier bottom edge, like a real key.
 fn slot_badge(t: &SetonTheme, label: char, ix: usize, is_active: bool) -> impl IntoElement {
     let (fg, edge, fill) = if is_active {
-        (t.accent, t.accent, t.raised)
+        (t.fg, t.ink_soft, t.raised)
     } else {
         (t.ink_soft, t.rule, t.raised)
     };
@@ -64,23 +81,21 @@ fn slot_badge(t: &SetonTheme, label: char, ix: usize, is_active: bool) -> impl I
         .flex_none()
         .items_center()
         .justify_center()
-        .size(px(16.0))
-        .mt(px(-1.0))
+        .size(px(18.0))
         .rounded(px(4.0))
         .border_1()
         .border_b_2()
         .border_color(edge)
         .bg(fill)
-        .font_family(t.mono_font.clone())
-        .text_size(px(10.0))
-        .line_height(px(12.0))
+        .text_size(px(11.0))
+        .line_height(px(13.0))
         .text_color(fg)
         .child(label.to_string())
         .with_animation(
             SharedString::from(format!("slot-badge-{ix}")),
             Animation::new(Duration::from_millis(90 + 12 * ix as u64))
                 .with_easing(ease_out_quint()),
-            |el, delta| el.opacity(delta).mt(px(-1.0 + 2.0 * (1.0 - delta))),
+            |el, delta| el.opacity(delta),
         )
 }
 
@@ -136,10 +151,18 @@ impl SetonShell {
                     } else {
                         hit.matched_tags.iter().map(|m| m.text.clone()).collect()
                     },
+                    unreviewed: !hit.reviewed,
                 })
                 .collect(),
             RailSource::Day => note_rows(library.day_notes(), true),
             RailSource::Tag => note_rows(library.filtered_notes(), false),
+            RailSource::Unreviewed => note_rows(library.unreviewed_notes(), true)
+                .into_iter()
+                .map(|row| Row {
+                    unreviewed: false,
+                    ..row
+                })
+                .collect(),
             RailSource::Recent => note_rows(library.recent(), false),
         };
 
@@ -166,6 +189,7 @@ impl SetonShell {
             Vec::new()
         };
         let matching = library.filtered_notes().len();
+        let unreviewed = library.unreviewed_count();
 
         // ── list caption ────────────────────────────────────────────────
         let caption: AnyElement = match (source, day) {
@@ -190,14 +214,14 @@ impl SetonShell {
                             .flex()
                             .gap(px(4.0))
                             .items_center()
-                            .child(meta(&t).text_color(t.accent).child(day_caption(
+                            .child(meta(&t).text_color(t.ink_soft).child(day_caption(
                                 day,
                                 rows.len(),
                                 library.day_total(),
                             )))
                             .when(day_loading, |el| el.child(eyebrow(&t, "…")))
                             .when(!day_loading && rows.is_empty(), |el| {
-                                el.child(eyebrow(&t, "· nothing"))
+                                el.child(eyebrow(&t, "· 0 notes"))
                             }),
                     )
                     .child(
@@ -216,22 +240,51 @@ impl SetonShell {
                     "…".to_string()
                 } else {
                     match rows.len() {
-                        0 => "No note carries all of these".to_string(),
+                        0 => "No matching notes".to_string(),
                         1 => "1 note".to_string(),
                         n => format!("{n} notes"),
                     }
                 },
             )
             .into_any_element(),
-            _ => eyebrow(
+            (RailSource::Unreviewed, _) => caption_row(
+                eyebrow(
+                    &t,
+                    match unreviewed {
+                        0 => "Everything is reviewed".to_string(),
+                        n => format!("{n} unreviewed"),
+                    },
+                ),
+                Some(
+                    ghost_button(&t, "show-recent", "Show recent").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.library(cx)
+                                .update(cx, |l, cx| l.set_unreviewed_only(false, cx));
+                        },
+                    )),
+                ),
                 &t,
-                if rows.is_empty() {
-                    "No notes yet"
-                } else {
-                    "Recent"
-                },
-            )
-            .into_any_element(),
+            ),
+            _ => caption_row(
+                eyebrow(
+                    &t,
+                    if rows.is_empty() {
+                        "No notes yet"
+                    } else {
+                        "Recent"
+                    },
+                ),
+                (unreviewed > 0).then(|| {
+                    ghost_button(&t, "show-unreviewed", "Unreviewed")
+                        .child(meta(&t).child(unreviewed.to_string()))
+                        .tooltip(plain_tip("Notes no agent has tagged yet"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.library(cx)
+                                .update(cx, |l, cx| l.set_unreviewed_only(true, cx));
+                        }))
+                }),
+                &t,
+            ),
         };
 
         // ── rows ────────────────────────────────────────────────────────
@@ -285,7 +338,7 @@ impl SetonShell {
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(14.0))
+                .px(px(18.0))
                 .py(px(10.0))
                 .border_t_1()
                 .border_color(t.hairline)
@@ -296,14 +349,14 @@ impl SetonShell {
                         .text_color(t.fg)
                         .child("Open note"),
                 )
-                .child(kbd(&t, format!("{} 1 … 0", mod_key())).text_color(t.accent))
+                .child(kbd(&t, format!("{} 1 … 0", mod_key())))
         } else if any_selected {
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .px(px(14.0))
+                .px(px(18.0))
                 .py(px(10.0))
                 .border_t_1()
                 .border_color(t.hairline)
@@ -326,7 +379,7 @@ impl SetonShell {
                         )
                         .child(
                             ghost_button(&t, "selection-export", "Export .md")
-                                .text_color(t.accent)
+                                .text_color(t.fg)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.selection(cx).update(cx, |s, cx| s.export_selected(cx));
                                 })),
@@ -337,18 +390,18 @@ impl SetonShell {
                 .flex()
                 .items_center()
                 .justify_between()
-                .px(px(14.0))
+                .px(px(18.0))
                 .py(px(10.0))
                 .border_t_1()
                 .border_color(t.hairline)
                 .child(
                     ghost_button(&t, "hide-rail", "Hide notes")
                         .ml(px(-8.0))
+                        .tooltip(tip("Hide notes", ToggleSidebar, "Workspace"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.on_toggle_sidebar(&crate::actions::ToggleSidebar, window, cx);
+                            this.on_toggle_sidebar(&ToggleSidebar, window, cx);
                         })),
                 )
-                .child(kbd(&t, shortcut("B")))
         };
 
         let filter_strip = if filter.is_empty() {
@@ -386,12 +439,10 @@ impl SetonShell {
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
-                            .font_family(t.prose_font.clone())
-                            .text_size(px(21.0))
+                            .text_size(px(16.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.fg)
-                            .child("seton")
-                            .child(div().text_color(t.accent).child(".")),
+                            .child("Seton"),
                     )
                     .child(
                         div()
@@ -399,9 +450,8 @@ impl SetonShell {
                             .gap(px(2.0))
                             .child(
                                 ghost_button(&t, "nav-map", "Map")
-                                    .when(map_active, |el| {
-                                        el.bg(t.accent_soft).text_color(t.accent)
-                                    })
+                                    .when(map_active, |el| el.bg(t.accent_soft).text_color(t.fg))
+                                    .tooltip(tip("Tag map", ToggleGraph, "Workspace"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_toggle_graph(&ToggleGraph, window, cx);
                                     })),
@@ -409,8 +459,9 @@ impl SetonShell {
                             .child(
                                 ghost_button(&t, "nav-calendar", "Calendar")
                                     .when(calendar_active, |el| {
-                                        el.bg(t.accent_soft).text_color(t.accent)
+                                        el.bg(t.accent_soft).text_color(t.fg)
                                     })
+                                    .tooltip(tip("Calendar", ToggleCalendar, "Workspace"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_toggle_calendar(&ToggleCalendar, window, cx);
                                     })),
@@ -418,8 +469,9 @@ impl SetonShell {
                             .child(
                                 ghost_button(&t, "nav-settings", "Settings")
                                     .when(self.settings_open, |el| {
-                                        el.bg(t.accent_soft).text_color(t.accent)
+                                        el.bg(t.accent_soft).text_color(t.fg)
                                     })
+                                    .tooltip(tip("Settings", ToggleSettings, "Workspace"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.on_toggle_settings(&ToggleSettings, window, cx);
                                     })),
@@ -431,7 +483,7 @@ impl SetonShell {
                 div().key_context("Search").px(px(14.0)).pb(px(14.0)).child(
                     Input::new(&self.search_input)
                         .cleanable(true)
-                        .prefix(meta(&t).text_color(t.faint).child("⌕"))
+                        .prefix(meta(&t).text_color(t.muted).child("⌕"))
                         .when(!searching, |el| el.suffix(kbd(&t, shortcut("K"))))
                         .bg(t.bg)
                         .text_size(t.small_size),
@@ -475,20 +527,15 @@ impl SetonShell {
                         if active {
                             el.bg(t.bg)
                                 .border_1()
-                                .border_color(t.rule)
+                                .border_color(t.hairline)
                                 .text_color(t.fg)
-                                .shadow_sm()
                         } else {
                             el.text_color(t.muted).hover(move |s| s.text_color(fg))
                         }
                     })
                     .child(label)
                     .when_some(count, |el, n| {
-                        el.child(
-                            meta(t)
-                                .text_color(if active { t.accent } else { t.faint })
-                                .child(n.to_string()),
-                        )
+                        el.child(meta(t).text_color(t.muted).child(n.to_string()))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sidebar_tab = tab;
@@ -525,7 +572,7 @@ impl SetonShell {
         filter: &[String],
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (accent, danger) = (t.accent, t.danger);
+        let danger = t.danger;
         div()
             .flex()
             .flex_wrap()
@@ -539,12 +586,12 @@ impl SetonShell {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .h(px(22.0))
-                    .pl(px(8.0))
+                    .h(px(24.0))
+                    .pl(px(9.0))
                     .rounded(px(999.0))
                     .bg(t.accent_soft)
                     .text_size(t.small_size)
-                    .text_color(accent)
+                    .text_color(t.fg)
                     .child(format!("#{label}"))
                     .child(
                         div()
@@ -552,12 +599,11 @@ impl SetonShell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(20.0))
+                            .size(px(24.0))
                             .rounded(px(999.0))
-                            .text_size(px(11.5))
+                            .text_color(t.ink_soft)
                             .cursor_pointer()
-                            .opacity(0.6)
-                            .hover(move |s| s.opacity(1.0).text_color(danger))
+                            .hover(move |s| s.text_color(danger))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.toggle_filter_tag(remove.clone(), window, cx);
                             }))
@@ -588,7 +634,7 @@ impl SetonShell {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let banner = (!filter.is_empty()).then(|| {
-            let (accent, accent_fg) = (t.accent, t.accent_fg);
+            let hover = t.hover;
             div()
                 .id("tags-view-matching")
                 .flex()
@@ -600,11 +646,11 @@ impl SetonShell {
                 .h(px(28.0))
                 .rounded(t.radius_sm)
                 .border_1()
-                .border_color(t.accent_soft)
+                .border_color(t.hairline)
                 .text_size(t.small_size)
-                .text_color(accent)
+                .text_color(t.fg)
                 .cursor_pointer()
-                .hover(move |s| s.bg(accent).text_color(accent_fg))
+                .hover(move |s| s.bg(hover))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sidebar_tab = SidebarTab::Notes;
                     cx.notify();
@@ -637,14 +683,12 @@ impl SetonShell {
                 div()
                     .px(px(10.0))
                     .py(px(14.0))
-                    .font_family(t.prose_font.clone())
-                    .italic()
                     .text_size(t.small_size)
                     .text_color(t.muted)
                     .child(if query.is_empty() {
-                        "No tags yet. Press Ctrl+T in a note to add some.".to_string()
+                        "No tags yet".to_string()
                     } else {
-                        format!("No tag matches “{query}”.")
+                        format!("No tag matches “{query}”")
                     }),
             );
         }
@@ -668,7 +712,7 @@ impl SetonShell {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(div().text_color(t.accent).child("#"))
+                                .child(div().text_color(t.muted).child("#"))
                                 .child(
                                     div().flex_1().min_w_0().child(
                                         Input::new(&self.sidebar_tag_rename_input)
@@ -680,7 +724,7 @@ impl SetonShell {
                         )
                         .child(
                             meta(t)
-                                .text_color(t.faint)
+                                .text_color(t.muted)
                                 .child("↵ save · type an existing name to merge"),
                         ),
                 );
@@ -754,14 +798,18 @@ impl SetonShell {
                     .min_w_0()
                     .truncate()
                     .text_color(if active { t.fg } else { t.ink_soft })
-                    .child(div().text_color(t.accent).opacity(0.75).child("#"))
+                    .child(
+                        div()
+                            .text_color(if active { t.ink_soft } else { t.muted })
+                            .child("#"),
+                    )
                     .child(label),
             )
             // Count gives way to the actions on hover.
             .child(
                 meta(t)
                     .flex_none()
-                    .text_color(if active { t.accent } else { t.faint })
+                    .text_color(if active { t.ink_soft } else { t.muted })
                     .when(!armed, |el| {
                         el.group_hover(group.clone(), |s| s.opacity(0.0))
                     })
@@ -785,7 +833,6 @@ impl SetonShell {
                             .px(px(6.0))
                             .py(px(2.0))
                             .rounded(t.radius_sm)
-                            .font_family(t.mono_font.clone())
                             .text_size(t.meta_size)
                             .text_color(t.muted)
                             .hover(move |s| s.text_color(fg).bg(hover_bg))
@@ -807,7 +854,6 @@ impl SetonShell {
                             .px(px(5.0))
                             .py(px(2.0))
                             .rounded(t.radius_sm)
-                            .font_family(t.mono_font.clone())
                             .text_size(t.meta_size)
                             .map(|el| {
                                 if armed {
@@ -825,16 +871,6 @@ impl SetonShell {
                     ),
             )
             .into_any_element()
-    }
-
-    /// Fixed-width leading column shared by the checkbox and the keycap.
-    fn slot_column(&self, id: &str) -> gpui::Stateful<Div> {
-        div()
-            .id(SharedString::from(format!("sel-{id}")))
-            .flex()
-            .flex_none()
-            .justify_center()
-            .w(px(16.0))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -864,10 +900,12 @@ impl SetonShell {
             row.preview.clone()
         };
 
-        let tags_line = row
+        let ink = if is_active { t.ink_soft } else { t.muted };
+        // Two tags fit the rail; the rest are counted, and named on hover.
+        let shown_tags = row
             .tags
             .iter()
-            .take(4)
+            .take(2)
             .map(|tag| {
                 let mut text = tag.clone();
                 text.text = format!("#{}", text.text);
@@ -877,26 +915,103 @@ impl SetonShell {
                     .map(|r| r.start + 1..r.end + 1)
                     .collect();
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .truncate()
                     .child(highlighted(t, &text))
                     .into_any_element()
             })
             .collect::<Vec<_>>();
-        let more_tags = row.tags.len().saturating_sub(4);
+        let more_tags = row.tags.len().saturating_sub(2);
+        let all_tags = row
+            .tags
+            .iter()
+            .map(|tag| format!("#{}", tag.text))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let show_box = is_selected || any_selected;
+
+        // Trailing controls share the metadata line, so the note text can start
+        // flush with everything else in the rail. While the modifier is held
+        // the quick-open keycap takes their place.
+        let controls = match slot {
+            Some(label) => slot_badge(t, label, ix, is_active).into_any_element(),
+            None => div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .child(
+                    div()
+                        .id(SharedString::from(format!("sel-{}", row.id)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(24.0))
+                        .when(!show_box, |el| {
+                            el.opacity(0.0)
+                                .group_hover(group.clone(), |s| s.opacity(1.0))
+                        })
+                        .tooltip(plain_tip("Select note"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.selection(cx)
+                                .update(cx, |s, cx| s.toggle_note(sel_id.clone(), cx));
+                        }))
+                        .child(check_box(t, is_selected)),
+                )
+                // Delete (two-step).
+                .child(
+                    div()
+                        .id(SharedString::from(format!("del-{}", row.id)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(24.0))
+                        .min_w(px(24.0))
+                        .rounded(t.radius_sm)
+                        .text_size(t.meta_size)
+                        .map(|el| {
+                            if armed {
+                                el.px(px(6.0))
+                                    .bg(t.danger)
+                                    .text_color(t.accent_fg)
+                                    .child("Delete?")
+                            } else {
+                                el.text_color(ink)
+                                    .opacity(0.0)
+                                    .group_hover(group.clone(), |s| s.opacity(1.0))
+                                    .hover(|s| s.text_color(t.danger))
+                                    .child("×")
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.arm_or_delete(del_id.clone(), cx);
+                        })),
+                )
+                .into_any_element(),
+        };
 
         div()
             .id(SharedString::from(format!("note-{}", row.id)))
             .group(group.clone())
-            .relative()
             .flex()
-            .items_start()
-            .gap(px(10.0))
-            .px(px(10.0))
-            .py(px(9.0))
-            .rounded(t.radius)
+            .flex_none()
+            .flex_col()
+            .gap(px(2.0))
+            .pl(px(9.0))
+            .pr(px(5.0))
+            .pt(px(8.0))
+            .pb(px(4.0))
+            .rounded(t.radius_sm)
+            // Always present, so the keyboard outline never shifts the row.
+            .border_1()
+            .border_color(if is_keyboard && !is_active {
+                t.accent
+            } else {
+                gpui::transparent_black()
+            })
             .cursor_pointer()
             .when(is_active, |el| el.bg(t.accent_soft))
-            .when(is_keyboard && !is_active, |el| el.bg(t.hover))
             .when(!is_active, |el| el.hover(move |s| s.bg(hover_bg)))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if !*hovered && this.pending_delete.as_deref() == Some(hover_id.as_str()) {
@@ -907,95 +1022,52 @@ impl SetonShell {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open_note(open_id.clone(), window, cx);
             }))
-            // Active marker.
-            .when(is_active, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(10.0))
-                        .bottom(px(10.0))
-                        .w(px(2.0))
-                        .rounded(px(2.0))
-                        .bg(t.accent),
-                )
-            })
-            // Selection box; the quick-open keycap takes its place while
-            // the modifier is held, so nothing shifts.
-            .child(match slot {
-                Some(label) => self
-                    .slot_column(&row.id)
-                    .child(slot_badge(t, label, ix, is_active))
-                    .into_any_element(),
-                None => self
-                    .slot_column(&row.id)
-                    .pt(px(2.0))
-                    .when(!(is_selected || any_selected), |el| {
-                        el.opacity(0.0)
-                            .group_hover(group.clone(), |s| s.opacity(1.0))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.selection(cx)
-                            .update(cx, |s, cx| s.toggle_note(sel_id.clone(), cx));
-                    }))
-                    .child(check_box(t, is_selected))
-                    .into_any_element(),
-            })
-            // Text.
             .child(
                 div()
+                    .pr(px(4.0))
+                    .text_size(t.small_size)
+                    .line_height(px(19.0))
+                    .text_color(if is_active { t.fg } else { t.ink_soft })
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(highlighted(t, &preview_text)),
+            )
+            .child(
+                meta(t)
                     .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(4.0))
+                    .items_center()
+                    .gap(px(8.0))
+                    .h(px(24.0))
+                    .text_color(ink)
+                    .whitespace_nowrap()
+                    .when(row.unreviewed, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("unreviewed-{}", row.id)))
+                                .flex_none()
+                                .size(px(6.0))
+                                .mr(px(-2.0))
+                                .rounded(px(999.0))
+                                .bg(t.muted)
+                                .tooltip(plain_tip("Unreviewed")),
+                        )
+                    })
+                    .child(div().flex_none().child(row.date.clone()))
                     .child(
                         div()
-                            .text_size(t.small_size)
-                            .line_height(px(19.0))
-                            .text_color(if is_active { t.fg } else { t.ink_soft })
-                            .line_clamp(2)
-                            .text_ellipsis()
-                            .child(highlighted(t, &preview_text)),
-                    )
-                    .child(
-                        meta(t)
+                            .id(SharedString::from(format!("tags-{}", row.id)))
                             .flex()
+                            .flex_1()
+                            .min_w_0()
                             .gap(px(8.0))
                             .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(div().flex_none().child(row.date.clone()))
-                            .children(tags_line)
+                            .children(shown_tags)
                             .when(more_tags > 0, |el| {
                                 el.child(div().flex_none().child(format!("+{more_tags}")))
+                                    .tooltip(plain_tip(all_tags))
                             }),
-                    ),
-            )
-            // Delete (two-step).
-            .child(
-                div()
-                    .id(SharedString::from(format!("del-{}", row.id)))
-                    .flex_none()
-                    .px(px(5.0))
-                    .rounded(t.radius_sm)
-                    .font_family(t.mono_font.clone())
-                    .text_size(t.meta_size)
-                    .map(|el| {
-                        if armed {
-                            el.bg(t.danger).text_color(t.accent_fg).child("Delete?")
-                        } else {
-                            el.text_color(t.muted)
-                                .opacity(0.0)
-                                .group_hover(group.clone(), |s| s.opacity(1.0))
-                                .hover(|s| s.text_color(t.danger))
-                                .child("×")
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.arm_or_delete(del_id.clone(), cx);
-                    })),
+                    )
+                    .child(controls),
             )
     }
 }

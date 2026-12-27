@@ -19,17 +19,20 @@ use gpui::{
 use seton_core::logic::graph::{ConceptGraphSnapshot, GraphFocus};
 
 use super::SetonShell;
-use super::widgets::{ghost_button, meta};
+use super::widgets::{ghost_button, meta, plain_tip};
 use crate::theme::SetonTheme;
 
 /// Ideal edge length in world units.
 const K: f32 = 90.0;
+/// Pull towards the centre. Strong enough that a tag with no links settles beside
+/// the others instead of drifting off and shrinking the fitted view.
+const GRAVITY: f32 = 1.0;
 const MIN_ZOOM: f32 = 0.15;
 const MAX_ZOOM: f32 = 4.0;
 /// Pointer travel (px) below which a press counts as a click, not a drag.
 const CLICK_SLOP: f32 = 4.0;
 /// Room reserved around the fitted graph so labels never hit the edges.
-const FIT_PAD_X: f32 = 150.0;
+const FIT_PAD_X: f32 = 90.0;
 const FIT_PAD_Y: f32 = 48.0;
 
 type P = Point<f32>;
@@ -268,7 +271,7 @@ fn simulate(mut p: Vec<P>, edges: &[(usize, usize, f32)], iterations: usize, t0:
         for &(a, b, w) in edges {
             let d = point(p[a].x - p[b].x, p[a].y - p[b].y);
             let dist = len(d).max(0.01);
-            let f = dist * dist / K * (0.6 + 0.6 * w);
+            let f = dist * dist / K * (0.2 + 0.2 * w);
             let (ux, uy) = (d.x / dist * f, d.y / dist * f);
             disp[a].x -= ux;
             disp[a].y -= uy;
@@ -277,8 +280,8 @@ fn simulate(mut p: Vec<P>, edges: &[(usize, usize, f32)], iterations: usize, t0:
         }
 
         for i in 0..n {
-            disp[i].x -= p[i].x * 0.04;
-            disp[i].y -= p[i].y * 0.04;
+            disp[i].x -= p[i].x * GRAVITY;
+            disp[i].y -= p[i].y * GRAVITY;
             let l = len(disp[i]);
             if l > 0.0 {
                 let step = l.min(temp);
@@ -420,8 +423,8 @@ impl SetonShell {
                         .max_w(px(340.0))
                         .child(
                             div()
-                                .font_family(t.prose_font.clone())
-                                .text_size(px(20.0))
+                                .text_size(px(16.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child("No tags yet"),
                         )
                         .child(
@@ -507,7 +510,8 @@ impl SetonShell {
                 let prev = bounds_cell.get();
                 bounds_cell.set(bounds);
                 if prev.size != bounds.size {
-                    window.refresh();
+                    // The first frame only learns the size; fit on the next one.
+                    window.on_next_frame(|window, _| window.refresh());
                 }
             },
             move |bounds: Bounds<Pixels>, _, window, _| {
@@ -538,11 +542,11 @@ impl SetonShell {
             .max()
             .unwrap_or(1)
             .max(1) as f32;
-        // Labels: all when zoomed in; otherwise only the most connected tags
-        // and whatever relates to the focus/filter.
+        // Labels: all when zoomed in; or when there are few; otherwise only the
+        // most connected tags and whatever relates to the focus/filter.
         let mut by_degree: Vec<usize> = snapshot.nodes.iter().map(|n| n.degree).collect();
         by_degree.sort_unstable_by(|a, b| b.cmp(a));
-        let label_degree = by_degree.get(14).copied().unwrap_or(0).max(1);
+        let label_degree = by_degree.get(14).map_or(0, |d| (*d).max(1));
         let node_scale = zoom.sqrt().clamp(0.6, 1.5);
         let dragging = match &self.map.drag {
             Some(Drag::Node {
@@ -677,18 +681,16 @@ impl SetonShell {
             )
             .child(div().w(px(1.0)).h(px(16.0)).bg(t.hairline))
             .child(
-                ghost_button(t, "zoom-fit", "Fit").on_click(cx.listener(|this, _, _, cx| {
-                    this.map.fit();
-                    cx.notify();
-                })),
-            );
-
-        let hint = meta(t)
-            .absolute()
-            .right(px(16.0))
-            .bottom(px(18.0))
-            .text_color(t.faint)
-            .child("Scroll to zoom · drag to pan · drag a tag to move it · double-click to fit");
+                ghost_button(t, "zoom-fit", "Fit")
+                    .tooltip(plain_tip("Fit all tags (double-click the map)"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.map.fit();
+                        cx.notify();
+                    })),
+            )
+            .child(ghost_button(t, "map-help", "?").tooltip(plain_tip(
+                "Scroll to zoom, drag to pan, drag a tag to move it",
+            )));
 
         div()
             .id("concept-map")
@@ -722,7 +724,6 @@ impl SetonShell {
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| this.map_scroll(ev, cx)))
             .child(edges_canvas)
             .children(nodes)
-            .child(hint)
             .child(controls)
             .into_any_element()
     }

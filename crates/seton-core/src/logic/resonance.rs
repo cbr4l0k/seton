@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use crate::domain::note::{KnownTextContext, TextContextRelationship};
 use crate::logic::contexts::starts_with_http_scheme;
-use crate::logic::memory::NoteRelation;
 
 pub const MAX_GHOST_TAGS: usize = 5;
 
@@ -12,8 +11,6 @@ pub enum GhostReason {
     ProseMatch(String),
     /// Frequently co-occurs with an attached or matched tag.
     CoOccursWith(String),
-    /// Conceptually inferred by TypeSafe Jev (`0..=100` calibrated probability).
-    Semantic(u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,14 +31,8 @@ pub struct ResonantEcho {
     pub tags: Vec<String>,
     pub shared_tags: Vec<String>,
     pub matched_terms: Vec<String>,
-    /// Optional calibrated relevance percentage (`0..=100`) from TypeSafe Jev.
-    pub semantic_score: Option<u8>,
-    /// Classified relationship to the current draft (`Recall`, `Conflict`, `Connection`, `Related`).
-    pub relation: NoteRelation,
     /// True when spaced-memory scheduling says this note should appear veiled for recall.
     pub is_due: bool,
-    /// Optional concise explanation of the relation (e.g. `"Similar idea · #software"`).
-    pub relation_note: Option<String>,
     /// Optional primary source title (e.g. `"NotebookLM · 05:12"` or `"Paper Title"`)
     /// shown on veiled cards as a memory cue.
     pub source_label: Option<String>,
@@ -263,48 +254,6 @@ pub fn infer_ghost_tags(
 
     // 3. Stabilize numbered slots so existing ghosts stay at their previous index.
     stabilize_slots(ranked, previous_slots, limit)
-}
-
-/// Merges local lexical/co-occurrence Ghost Tags with Jev semantic Ghost Tags
-/// while preserving stable numbered slots for `Alt+1..5`.
-///
-/// Any tag that Jev explicitly evaluated (`evaluated_labels`) is governed
-/// authoritatively by Jev: if Jev rejected it (didn't include it in `semantic`),
-/// a noisy local stem/co-occurrence guess is evicted rather than kept.
-pub fn merge_semantic_ghost_tags(
-    local: Vec<GhostTag>,
-    semantic: Vec<GhostTag>,
-    evaluated_labels: &[String],
-    previous_slots: &[String],
-    limit: usize,
-) -> Vec<GhostTag> {
-    let evaluated: HashSet<String> = evaluated_labels
-        .iter()
-        .map(|s| s.trim().to_lowercase())
-        .collect();
-
-    let mut by_norm: HashMap<String, GhostTag> = HashMap::new();
-    for ghost in local {
-        let key = ghost.label.to_lowercase();
-        // If Jev evaluated this tag, let Jev decide whether it belongs.
-        if !evaluated.contains(&key) {
-            by_norm.insert(key, ghost);
-        }
-    }
-    for sem in semantic {
-        by_norm.insert(sem.label.to_lowercase(), sem);
-    }
-
-    let mut merged: Vec<GhostTag> = by_norm.into_values().collect();
-    merged.sort_by(|a, b| {
-        b.strength
-            .cmp(&a.strength)
-            .then_with(|| b.use_count.cmp(&a.use_count))
-            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
-    });
-    merged.truncate(limit);
-
-    stabilize_slots(merged, previous_slots, limit)
 }
 
 fn stabilize_slots(ranked: Vec<GhostTag>, previous_slots: &[String], limit: usize) -> Vec<GhostTag> {

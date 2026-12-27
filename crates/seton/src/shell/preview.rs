@@ -17,7 +17,8 @@ use seton_core::logic::math::{
 };
 
 use super::SetonShell;
-use super::widgets::{kbd, meta, shortcut};
+use super::widgets::{meta, tip};
+use crate::actions::TogglePreview;
 use crate::theme::SetonTheme;
 
 /// A piece of the note as displayed in read mode.
@@ -58,7 +59,7 @@ impl SetonShell {
             return div()
                 .pt(px(4.0))
                 .text_size(t.prose_size)
-                .text_color(t.faint)
+                .text_color(t.muted)
                 .child("Nothing to read yet.")
                 .into_any_element();
         }
@@ -117,14 +118,7 @@ impl SetonShell {
             });
         }
 
-        column
-            .child(
-                meta(t)
-                    .pt(px(8.0))
-                    .text_color(t.faint)
-                    .child(format!("Double-click to edit · {}", shortcut("E"))),
-            )
-            .into_any_element()
+        column.into_any_element()
     }
 
     /// A centred display equation, rendered once per (TeX, colour) and cached.
@@ -185,8 +179,14 @@ impl SetonShell {
             let hover = t.hover;
             meta(t)
                 .id(id)
-                .px(px(8.0))
-                .py(px(2.0))
+                .px(px(9.0))
+                .py(px(3.0))
+                .text_size(t.small_size)
+                .tooltip(tip(
+                    "Switch between Write and Read",
+                    TogglePreview,
+                    "Workspace",
+                ))
                 .rounded(px(4.0))
                 .cursor_pointer()
                 .when(active, |el| el.bg(t.raised).text_color(t.fg).shadow_sm())
@@ -195,22 +195,20 @@ impl SetonShell {
         };
         div()
             .flex()
-            .items_center()
-            .gap(px(6.0))
+            .flex_none()
+            .p(px(2.0))
+            .rounded(px(6.0))
+            .bg(t.hover)
             .child(
-                div()
-                    .flex()
-                    .p(px(2.0))
-                    .rounded(px(6.0))
-                    .bg(t.hover)
-                    .child(seg("mode-write", "Write", !reading).on_click(
-                        cx.listener(|this, _, window, cx| this.set_preview(false, window, cx)),
-                    ))
-                    .child(seg("mode-read", "Read", reading).on_click(
-                        cx.listener(|this, _, window, cx| this.set_preview(true, window, cx)),
-                    )),
+                seg("mode-write", "Write", !reading).on_click(
+                    cx.listener(|this, _, window, cx| this.set_preview(false, window, cx)),
+                ),
             )
-            .child(kbd(t, shortcut("E")))
+            .child(
+                seg("mode-read", "Read", reading).on_click(
+                    cx.listener(|this, _, window, cx| this.set_preview(true, window, cx)),
+                ),
+            )
             .into_any_element()
     }
 }

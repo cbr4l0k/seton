@@ -9,17 +9,13 @@ use tokio::sync::{Notify, mpsc, watch};
 
 use crate::db::repository::{NoteRepository, SaveNoteInput};
 use crate::db::schema::connect;
-use crate::domain::capture_context::CaptureContextInput;
 use crate::domain::note::{
-    DayCounts, DayNotes, EditableTextContext, KnownTextContext, NoteDetail, NoteSearchResult,
-    RecentNote, TextContextSuggestionData, UrlLabelLookup, WorkspaceBootstrap,
+    DayCounts, DayNotes, EditableTextContext, NoteDetail, NoteSearchResult, RecentNote,
+    ReviewNotes, TextContextSuggestionData, UrlLabelLookup, WorkspaceBootstrap,
 };
 use crate::error::{CoreError, CoreResult};
-use crate::jev::{JevClient, JevConfig, JevEnrichment};
 use crate::logic::calendar::{YearMonth, grid_range, today_in};
-use crate::logic::memory::{
-    NoteRelation, RecallGrade, grade_recall_locally, next_memory_state, split_sentences,
-};
+use crate::logic::memory::{RecallGrade, grade_recall_locally, next_memory_state, split_sentences};
 use crate::logic::resonance::ResonantEcho;
 use crate::paths::AppPaths;
 
@@ -27,6 +23,9 @@ pub const DEFAULT_RECENT_LIMIT: i64 = 12;
 pub const DEFAULT_SEARCH_LIMIT: i64 = 24;
 pub const DEFAULT_GRAPH_FILTER_LIMIT: i64 = 48;
 pub const DEFAULT_DAY_FILTER_LIMIT: usize = 200;
+pub const DEFAULT_REVIEW_FILTER_LIMIT: i64 = 200;
+
+const EXTERNAL_CHANGE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CoreEvent {
@@ -35,6 +34,7 @@ pub enum CoreEvent {
         display_label: Option<String>,
         status: String,
     },
+    ExternalChange,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +58,6 @@ struct CoreInner {
     handle: tokio::runtime::Handle,
     paths: AppPaths,
     repository: NoteRepository,
-    jev_client: Option<JevClient>,
     url_worker_wake: Arc<Notify>,
     url_worker_started: AtomicBool,
     event_tx: mpsc::UnboundedSender<CoreEvent>,
@@ -104,13 +103,6 @@ impl Core {
         let handle = rt.handle().clone();
         let pool = rt.block_on(connect(&paths))?;
         let repository = NoteRepository::new(pool, paths.clone());
-        let jev_client = JevConfig::resolve().and_then(|cfg| match JevClient::new(cfg) {
-            Ok(client) => Some(client),
-            Err(err) => {
-                log::warn!("failed to initialize Jev client: {err}");
-                None
-            }
-        });
 
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let url_worker_wake = Arc::new(Notify::new());
@@ -122,7 +114,6 @@ impl Core {
                 handle,
                 paths,
                 repository,
-                jev_client,
                 url_worker_wake,
                 url_worker_started: AtomicBool::new(false),
                 event_tx,
@@ -137,8 +128,9 @@ impl Core {
         Ok((core, event_rx))
     }
 
-    /// Starts the background URL title worker at most once. Safe to call from
-    /// any thread; recovers stuck jobs before polling.
+    /// Starts the background URL title worker and external database change
+    /// watcher at most once. Safe to call from any thread; recovers stuck jobs
+    /// before polling.
     pub fn ensure_url_worker_started(&self) {
         if self
             .inner
@@ -160,16 +152,24 @@ impl Core {
             }
             run_url_title_worker(repo, wake, shutdown_rx, event_tx).await;
         });
+
+        let watcher_repo = self.inner.repository.clone();
+        let watcher_shutdown_rx = self.inner.shutdown_tx.subscribe();
+        let watcher_event_tx = self.inner.event_tx.clone();
+
+        self.inner.handle.spawn(async move {
+            run_external_change_watcher(
+                watcher_repo,
+                EXTERNAL_CHANGE_POLL_INTERVAL,
+                watcher_shutdown_rx,
+                watcher_event_tx,
+            )
+            .await;
+        });
     }
 
     pub fn paths(&self) -> &AppPaths {
         &self.inner.paths
-    }
-
-    /// Returns `true` when TypeSafe Jev (`TYPESAFE_API_KEY` or `JEV_API_KEY`)
-    /// is configured for semantic Marginalia enrichment.
-    pub fn jev_configured(&self) -> bool {
-        self.inner.jev_client.is_some()
     }
 
     /// Gracefully stops the background worker, closes the SQLite pool, and shuts
@@ -181,6 +181,13 @@ impl Core {
             rt.block_on(self.inner.repository.pool().close());
             rt.shutdown_timeout(Duration::from_secs(1));
         }
+    }
+
+    pub(crate) fn block_on<F>(&self, fut: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        self.inner.handle.block_on(fut)
     }
 
     async fn run_on_tokio<F, T>(&self, fut: F) -> CoreResult<T>
@@ -201,12 +208,14 @@ impl Core {
             let history = repo.list_recent_notes(DEFAULT_RECENT_LIMIT).await?;
             let suggestions = repo.list_text_context_suggestion_data().await?;
             let editable_text_contexts = repo.list_editable_text_contexts().await?;
+            let unreviewed_count = repo.count_unreviewed_notes().await?;
 
             Ok(WorkspaceBootstrap {
                 history,
                 known_text_contexts: suggestions.known_text_contexts,
                 text_context_relationships: suggestions.text_context_relationships,
                 editable_text_contexts,
+                unreviewed_count,
             })
         })
         .await
@@ -219,6 +228,69 @@ impl Core {
             let saved = repo.save_note(input).await?;
             wake.notify_one();
             Ok(saved)
+        })
+        .await
+    }
+
+    /// Reads a note WITHOUT touching `last_opened_at`. Returns `NotFound` if missing.
+    pub async fn get_note(&self, note_id: String) -> CoreResult<NoteDetail> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move {
+            repo.get_note(&note_id)
+                .await?
+                .ok_or_else(|| CoreError::NotFound(format!("note not found: {note_id}")))
+        })
+        .await
+    }
+
+    pub async fn set_note_reviewed(
+        &self,
+        note_id: String,
+        reviewed: bool,
+    ) -> CoreResult<NoteDetail> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.set_note_reviewed(&note_id, reviewed).await })
+            .await
+    }
+
+    /// Lists notes filtered by review status (`Some(false)` = unreviewed,
+    /// `Some(true)` = reviewed, `None` = all), ordered newest created first.
+    /// `total` ignores `limit` and `offset`.
+    pub async fn list_notes_by_review(
+        &self,
+        reviewed: Option<bool>,
+        limit: i64,
+        offset: i64,
+    ) -> CoreResult<ReviewNotes> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.list_notes_by_review(reviewed, limit, offset).await })
+            .await
+    }
+
+    /// Adds tags only (never removes tags or edits body), guarded by
+    /// `expected_updated_at`.
+    pub async fn assign_tags(
+        &self,
+        note_id: String,
+        expected_updated_at: String,
+        labels: Vec<String>,
+        mark_reviewed: bool,
+    ) -> CoreResult<NoteDetail> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move {
+            repo.assign_tags(&note_id, &expected_updated_at, &labels, mark_reviewed)
+                .await
+        })
+        .await
+    }
+
+    /// Lists unreviewed notes newest created first, capped at `DEFAULT_REVIEW_FILTER_LIMIT`;
+    /// `total` is uncapped.
+    pub async fn list_unreviewed_notes(&self) -> CoreResult<ReviewNotes> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move {
+            repo.list_notes_by_review(Some(false), DEFAULT_REVIEW_FILTER_LIMIT, 0)
+                .await
         })
         .await
     }
@@ -256,105 +328,21 @@ impl Core {
         .await
     }
 
-    /// Enriches Ghost Tags and Echoes semantically via a single TypeSafe Jev
-    /// `systemone` request. Pulls tags from FTS5-similar notes into Jev's
-    /// priority tag candidates so niche vault tags are always considered, and
-    /// combines local FTS5 echoes with recent notes for conceptual discovery.
-    #[allow(clippy::too_many_arguments)]
-    pub async fn enrich_marginalia_with_jev(
-        &self,
-        body: String,
-        attached_tags: Vec<String>,
-        dismissed_tags: Vec<String>,
-        exclude_note_id: Option<String>,
-        known_contexts: Vec<KnownTextContext>,
-        local_ghost_labels: Vec<String>,
-        local_echoes: Vec<ResonantEcho>,
-        include_echoes: bool,
-    ) -> CoreResult<JevEnrichment> {
-        let Some(client) = self.inner.jev_client.clone() else {
-            return Ok(JevEnrichment::default());
-        };
-        let repo = self.inner.repository.clone();
-        self.run_on_tokio(async move {
-            // Even when echoes aren't displayed (QuickCapture), pull tags from
-            // FTS5-similar notes so Jev can score niche tags from related notes.
-            let fts_hits = if local_echoes.is_empty() {
-                repo.find_echoes(&body, &attached_tags, exclude_note_id.as_deref(), 5)
-                    .await
-                    .unwrap_or_default()
-            } else {
-                local_echoes.clone()
-            };
-
-            let mut priority_tags: Vec<String> = local_ghost_labels;
-            for hit in &fts_hits {
-                for tag in &hit.tags {
-                    if !priority_tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
-                        priority_tags.push(tag.clone());
-                    }
-                }
-            }
-
-            let mut candidates = if include_echoes { fts_hits } else { Vec::new() };
-            if include_echoes && candidates.len() < 6 {
-                let recent = repo
-                    .list_recent_echo_candidates(exclude_note_id.as_deref(), 6)
-                    .await
-                    .unwrap_or_default();
-                for echo in recent {
-                    if !candidates.iter().any(|c| c.id == echo.id) {
-                        candidates.push(echo);
-                    }
-                    if candidates.len() >= 6 {
-                        break;
-                    }
-                }
-            }
-            client
-                .score_marginalia(
-                    &body,
-                    &attached_tags,
-                    &dismissed_tags,
-                    &known_contexts,
-                    &priority_tags,
-                    &candidates,
-                )
-                .await
-        })
-        .await
-    }
-
-    /// Grades a recall attempt against the original note's sentences (via Jev
-    /// when configured, or local fallback offline) and updates silent spaced
-    /// memory scheduling in SQLite.
+    /// Grades a recall attempt locally against the original note's sentences
+    /// and updates silent spaced memory scheduling in SQLite.
     pub async fn grade_recall_and_record(
         &self,
         note_id: String,
         attempt: String,
     ) -> CoreResult<RecallGrade> {
         let repo = self.inner.repository.clone();
-        let client = self.inner.jev_client.clone();
         self.run_on_tokio(async move {
             let note = repo
                 .get_note(&note_id)
                 .await?
                 .ok_or_else(|| CoreError::NotFound(format!("note {note_id} not found")))?;
             let sentences = split_sentences(&note.body, 6);
-
-            let grade = if attempt.trim().is_empty() {
-                grade_recall_locally("", &sentences)
-            } else if let Some(jev) = client {
-                match jev.grade_recall(&attempt, &sentences).await {
-                    Ok(g) => g,
-                    Err(err) => {
-                        log::warn!("Jev recall grading failed, falling back locally: {err}");
-                        grade_recall_locally(&attempt, &sentences)
-                    }
-                }
-            } else {
-                grade_recall_locally(&attempt, &sentences)
-            };
+            let grade = grade_recall_locally(&attempt, &sentences);
 
             let prev = repo.get_note_memory(&note_id).await?;
             let next = next_memory_state(
@@ -365,42 +353,6 @@ impl Core {
             );
             repo.upsert_note_memory(&next).await?;
             Ok(grade)
-        })
-        .await
-    }
-
-    /// Saves a one-line reconciliation or cross-domain takeaway as a new note
-    /// and records its link to both source notes in `note_links`.
-    pub async fn save_synthesis_note(
-        &self,
-        body: String,
-        source_a_id: Option<String>,
-        source_b_id: String,
-        relation: NoteRelation,
-        tags: Vec<String>,
-    ) -> CoreResult<NoteDetail> {
-        let repo = self.inner.repository.clone();
-        self.run_on_tokio(async move {
-            let capture_contexts: Vec<CaptureContextInput> = tags
-                .into_iter()
-                .map(|text| CaptureContextInput::Text { text })
-                .collect();
-            let saved = repo
-                .save_note(SaveNoteInput {
-                    note_id: None,
-                    body,
-                    capture_contexts,
-                    request_analysis: false,
-                })
-                .await?;
-            repo.record_note_link(
-                &saved.id,
-                source_a_id.as_deref(),
-                &source_b_id,
-                relation,
-            )
-            .await?;
-            Ok(saved)
         })
         .await
     }
@@ -587,6 +539,59 @@ async fn run_url_title_worker(
     }
 }
 
+async fn run_external_change_watcher(
+    repository: NoteRepository,
+    poll_interval: Duration,
+    mut shutdown_rx: watch::Receiver<bool>,
+    event_tx: mpsc::UnboundedSender<CoreEvent>,
+) {
+    let mut last_version: Option<i64> = None;
+
+    if !*shutdown_rx.borrow() {
+        match repository.data_version().await {
+            Ok(version) => last_version = Some(version),
+            Err(err) => {
+                if !*shutdown_rx.borrow() {
+                    log::warn!("external change watcher initial read failed: {err}");
+                }
+            }
+        }
+    }
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        tokio::select! {
+            _ = shutdown_rx.changed() => break,
+            _ = tokio::time::sleep(poll_interval) => {}
+        }
+        if *shutdown_rx.borrow() {
+            break;
+        }
+        match repository.data_version().await {
+            Ok(version) => {
+                if let Some(prev) = last_version {
+                    if version != prev {
+                        last_version = Some(version);
+                        if event_tx.send(CoreEvent::ExternalChange).is_err() {
+                            break;
+                        }
+                    }
+                } else {
+                    last_version = Some(version);
+                }
+            }
+            Err(err) => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+                log::warn!("external change watcher poll failed: {err}");
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::Weekday;
@@ -606,7 +611,7 @@ mod tests {
                 note_id: Some("today-note".into()),
                 body: "Calendar smoke test".into(),
                 capture_contexts: vec![],
-                request_analysis: false,
+                known_tags: None,
             }))
             .unwrap();
 
@@ -633,6 +638,147 @@ mod tests {
             .unwrap();
         assert!(after_delete.is_empty());
 
+        core.shutdown();
+    }
+
+    #[test]
+    fn core_review_api_and_get_note_without_touching_last_opened_at() {
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_root(temp.path());
+        let (core, _events) = Core::start_with_options(
+            paths,
+            CoreOptions {
+                start_url_worker: false,
+            },
+        )
+        .unwrap();
+        let handle = core.inner.handle.clone();
+
+        let saved = handle
+            .block_on(core.save_note(SaveNoteInput {
+                note_id: Some("rev-api".into()),
+                body: "Review me".into(),
+                capture_contexts: vec![],
+                known_tags: None,
+            }))
+            .unwrap();
+        assert!(!saved.is_reviewed());
+
+        let fetched = handle.block_on(core.get_note(saved.id.clone())).unwrap();
+        assert!(fetched.last_opened_at.is_none());
+
+        let missing = handle.block_on(core.get_note("missing".into()));
+        assert!(matches!(missing, Err(CoreError::NotFound(_))));
+
+        let boot = handle.block_on(core.bootstrap_workspace()).unwrap();
+        assert_eq!(boot.unreviewed_count, 1);
+
+        let unreviewed = handle.block_on(core.list_unreviewed_notes()).unwrap();
+        assert_eq!(unreviewed.total, 1);
+        assert_eq!(unreviewed.notes[0].id, saved.id);
+        assert!(!unreviewed.notes[0].reviewed);
+
+        let reviewed = handle
+            .block_on(core.set_note_reviewed(saved.id.clone(), true))
+            .unwrap();
+        assert!(reviewed.is_reviewed());
+
+        let boot_after = handle.block_on(core.bootstrap_workspace()).unwrap();
+        assert_eq!(boot_after.unreviewed_count, 0);
+        let unreviewed_after = handle.block_on(core.list_unreviewed_notes()).unwrap();
+        assert_eq!(unreviewed_after.total, 0);
+        assert!(unreviewed_after.notes.is_empty());
+
+        core.shutdown();
+    }
+
+    #[test]
+    fn external_change_emitted_from_second_pool_but_not_from_own_writes() {
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_root(temp.path());
+        let (core, mut events) = Core::start_with_options(
+            paths.clone(),
+            CoreOptions {
+                start_url_worker: false,
+            },
+        )
+        .unwrap();
+        let handle = core.inner.handle.clone();
+
+        // Confirm own writes on Core's single-connection pool do not bump PRAGMA data_version.
+        let v0 = handle
+            .block_on(core.inner.repository.data_version())
+            .unwrap();
+        let saved = handle
+            .block_on(core.save_note(SaveNoteInput {
+                note_id: Some("own-write".into()),
+                body: "Own write".into(),
+                capture_contexts: vec![],
+                known_tags: None,
+            }))
+            .unwrap();
+        let v1 = handle
+            .block_on(core.inner.repository.data_version())
+            .unwrap();
+        assert_eq!(
+            v0, v1,
+            "own writes on the same connection must not change data_version"
+        );
+
+        // Start a fast-polling watcher to verify no initial emission and no emission on own writes.
+        let (fast_tx, mut fast_rx) = mpsc::unbounded_channel();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let watcher_repo = core.inner.repository.clone();
+        let watcher_task = handle.spawn(async move {
+            run_external_change_watcher(watcher_repo, Duration::from_millis(30), stop_rx, fast_tx)
+                .await;
+        });
+
+        handle.block_on(async {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            assert!(
+                fast_rx.try_recv().is_err(),
+                "watcher must not emit on first reading"
+            );
+
+            // Own write via Core must not trigger ExternalChange.
+            core.set_note_reviewed(saved.id.clone(), true)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            assert!(
+                fast_rx.try_recv().is_err(),
+                "watcher must not emit after own writes"
+            );
+
+            // External write via a second SQLite pool must bump data_version and emit ExternalChange.
+            let second_pool = connect(&paths).await.unwrap();
+            let second_repo = NoteRepository::new(second_pool, paths.clone());
+            second_repo
+                .assign_tags(&saved.id, &saved.updated_at, &["external".into()], true)
+                .await
+                .unwrap();
+            second_repo.pool().close().await;
+
+            let event = tokio::time::timeout(Duration::from_secs(2), fast_rx.recv())
+                .await
+                .expect("timed out waiting for ExternalChange")
+                .expect("event channel closed");
+            assert_eq!(event, CoreEvent::ExternalChange);
+
+            let v2 = core.inner.repository.data_version().await.unwrap();
+            assert_ne!(v1, v2, "external commit must change data_version");
+
+            stop_tx.send_replace(true);
+            watcher_task.await.unwrap();
+        });
+
+        // Also verify real ensure_url_worker_started wires up the watcher and shuts down cleanly.
+        core.ensure_url_worker_started();
+        handle.block_on(async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(events.try_recv().is_err());
+        });
         core.shutdown();
     }
 }

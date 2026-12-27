@@ -1,7 +1,12 @@
-//! Seton's design tokens: a warm paper/ink palette, a three-voice type system
-//! (serif prose for writing, humanist sans for chrome, mono for metadata), and
-//! a sync step that pushes the palette into `gpui-component`'s own theme so the
-//! inputs, scrollbars and caret all match.
+//! Seton's design tokens: a cool mineral palette with one petrol accent, and a
+//! sync step that pushes it into `gpui-component`'s own theme.
+//!
+//! Type has two voices: the serif is the writer's words, the sans is the app.
+//! Mono is only for code, TeX and file paths.
+//!
+//! Colour rules: `accent` marks the caret, selection, focus and switched-on
+//! controls, nothing decorative. `faint` is below 4.5:1, so it is never used
+//! for text someone needs to read. `rule` outlines inputs; `hairline` divides.
 
 use gpui::{App, Global, Hsla, Pixels, SharedString, Window, WindowAppearance, px, rgb, rgba};
 use gpui_component::Theme;
@@ -56,10 +61,10 @@ pub struct SetonTheme {
 impl Global for SetonTheme {}
 
 const PROSE_FONTS: &[&str] = &[
-    "Iowan Old Style",
-    "Charter",
     "Literata",
     "Source Serif 4",
+    "Iowan Old Style",
+    "Charter",
     "Source Serif Pro",
     "C059",
     "Georgia",
@@ -80,9 +85,8 @@ const UI_FONTS: &[&str] = &[
 ];
 
 const MONO_FONTS: &[&str] = &[
-    "Departure Mono",
     "Atkinson Hyperlegible Mono",
-    "JetBrains Mono",
+    "IBM Plex Mono",
     "SF Mono",
     "Menlo",
     "Cascadia Mono",
@@ -110,26 +114,26 @@ impl SetonTheme {
     fn palette(dark: bool, prose: SharedString, ui: SharedString, mono: SharedString) -> Self {
         if dark {
             Self {
-                bg: hex(0x1b1916),
-                sidebar: hex(0x161412),
-                raised: hex(0x23211d),
-                hover: hexa(0xe9e3d80d),
-                scrim: hexa(0x0000008c),
-                fg: hex(0xe8e2d6),
-                ink_soft: hex(0xb4ab9c),
-                muted: hex(0x857c6e),
-                faint: hex(0x5a544b),
-                hairline: hex(0x2b2824),
-                rule: hex(0x3a3630),
-                accent: hex(0xe2795c),
-                accent_soft: hexa(0xe2795c24),
-                accent_fg: hex(0x1b1916),
-                mark: hexa(0xd9b44a3d),
-                mark_fg: hex(0xf5e7b8),
-                selection: hexa(0xe2795c3d),
-                danger: hex(0xe8664f),
-                danger_soft: hexa(0xe8664f29),
-                ok: hex(0x8fb48a),
+                bg: hex(0x151817),
+                sidebar: hex(0x101312),
+                raised: hex(0x1e2220),
+                hover: hexa(0xdce3df12),
+                scrim: hexa(0x00000099),
+                fg: hex(0xdce1dd),
+                ink_soft: hex(0xadb7b1),
+                muted: hex(0x86938d),
+                faint: hex(0x66726c),
+                hairline: hex(0x282e2b),
+                rule: hex(0x6a7670),
+                accent: hex(0x56bcc9),
+                accent_soft: hexa(0x56bcc926),
+                accent_fg: hex(0x0e1211),
+                mark: hexa(0xc9a84252),
+                mark_fg: hex(0xf6ebc2),
+                selection: hexa(0x56bcc938),
+                danger: hex(0xee7770),
+                danger_soft: hexa(0xee777026),
+                ok: hex(0x74bc8d),
                 prose_font: prose,
                 ui_font: ui,
                 mono_font: mono,
@@ -137,26 +141,26 @@ impl SetonTheme {
             }
         } else {
             Self {
-                bg: hex(0xf6f2ea),
-                sidebar: hex(0xefe9de),
-                raised: hex(0xfbf8f2),
-                hover: hexa(0x231f1a0b),
-                scrim: hexa(0x231f1a38),
-                fg: hex(0x231f1a),
-                ink_soft: hex(0x5d554a),
-                muted: hex(0x938978),
-                faint: hex(0xbdb3a2),
-                hairline: hex(0xe4dccd),
-                rule: hex(0xd5cab6),
-                accent: hex(0xb4452b),
-                accent_soft: hexa(0xb4452b17),
-                accent_fg: hex(0xfbf8f2),
-                mark: hexa(0xf0d77a99),
-                mark_fg: hex(0x231f1a),
-                selection: hexa(0xb4452b2e),
-                danger: hex(0xa3301f),
-                danger_soft: hexa(0xa3301f1a),
-                ok: hex(0x4f7a4a),
+                bg: hex(0xf3f4f1),
+                sidebar: hex(0xe9ece8),
+                raised: hex(0xfafbfa),
+                hover: hexa(0x1b22200f),
+                scrim: hexa(0x1217164d),
+                fg: hex(0x1b201e),
+                ink_soft: hex(0x3e4744),
+                muted: hex(0x5b6662),
+                faint: hex(0x7a8581),
+                hairline: hex(0xd6dcd7),
+                rule: hex(0x76817d),
+                accent: hex(0x0e5f6e),
+                accent_soft: hexa(0x0e5f6e1c),
+                accent_fg: hex(0xfafbfa),
+                mark: hexa(0xe8d474a6),
+                mark_fg: hex(0x1b201e),
+                selection: hexa(0x0e5f6e2e),
+                danger: hex(0xad2628),
+                danger_soft: hexa(0xad26281a),
+                ok: hex(0x2b6947),
                 prose_font: prose,
                 ui_font: ui,
                 mono_font: mono,
@@ -193,7 +197,7 @@ impl SetonTheme {
             prose_size: px(18.0),
             ui_size: px(14.0),
             small_size: px(13.0),
-            meta_size: px(11.5),
+            meta_size: px(12.0),
             radius: px(8.0),
             radius_sm: px(5.0),
             measure: px(680.0),

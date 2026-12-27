@@ -7,21 +7,29 @@ pub enum RailSource {
     Search,
     Day,
     Tag,
+    Unreviewed,
     Recent,
 }
 
 impl RailSource {
     /// Resolves the active rail source with precedence:
-    /// `Search > Day > Tag > Recent`.
+    /// `Search > Day > Tag > Unreviewed > Recent`.
     ///
     /// A whitespace-only query is not treated as an active search.
-    pub fn resolve(query: &str, has_day_filter: bool, has_tag_filter: bool) -> Self {
+    pub fn resolve(
+        query: &str,
+        has_day_filter: bool,
+        has_tag_filter: bool,
+        unreviewed_only: bool,
+    ) -> Self {
         if !query.trim().is_empty() {
             Self::Search
         } else if has_day_filter {
             Self::Day
         } else if has_tag_filter {
             Self::Tag
+        } else if unreviewed_only {
+            Self::Unreviewed
         } else {
             Self::Recent
         }
@@ -90,16 +98,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rail_source_follows_search_day_tag_recent_precedence() {
-        assert_eq!(RailSource::resolve("rust", true, true), RailSource::Search);
+    fn rail_source_follows_search_day_tag_unreviewed_recent_precedence() {
         assert_eq!(
-            RailSource::resolve("  rust ", false, false),
+            RailSource::resolve("rust", true, true, true),
             RailSource::Search
         );
-        assert_eq!(RailSource::resolve("", true, true), RailSource::Day);
-        assert_eq!(RailSource::resolve("  \t\n ", true, false), RailSource::Day);
-        assert_eq!(RailSource::resolve("   ", false, true), RailSource::Tag);
-        assert_eq!(RailSource::resolve("", false, false), RailSource::Recent);
+        assert_eq!(
+            RailSource::resolve("  rust ", false, false, false),
+            RailSource::Search
+        );
+        assert_eq!(RailSource::resolve("", true, true, true), RailSource::Day);
+        assert_eq!(
+            RailSource::resolve("  \t\n ", true, false, true),
+            RailSource::Day
+        );
+        assert_eq!(
+            RailSource::resolve("   ", false, true, true),
+            RailSource::Tag
+        );
+        assert_eq!(
+            RailSource::resolve("", false, false, true),
+            RailSource::Unreviewed
+        );
+        assert_eq!(
+            RailSource::resolve("   ", false, false, true),
+            RailSource::Unreviewed
+        );
+        assert_eq!(
+            RailSource::resolve("", false, false, false),
+            RailSource::Recent
+        );
     }
 
     #[test]

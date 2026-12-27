@@ -1,27 +1,5 @@
 use chrono::{DateTime, Duration, Utc};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum NoteRelation {
-    /// Past note is due for recall (shown veiled until recalled or revealed).
-    Recall,
-    /// Current note conflicts with or qualifies this past note.
-    Conflict,
-    /// Distant note in another topic that shares the same underlying principle.
-    Connection,
-    /// Plain open related note.
-    #[default]
-    Related,
-}
-
-impl NoteRelation {
-    pub fn as_link_str(self) -> &'static str {
-        match self {
-            Self::Conflict => "conflict",
-            Self::Connection | Self::Recall | Self::Related => "connection",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct MemoryState {
     pub note_id: String,
@@ -173,8 +151,8 @@ pub fn split_sentences(body: &str, max_sentences: usize) -> Vec<String> {
     sentences
 }
 
-/// Local offline fallback for grading a recall attempt against original sentences
-/// via meaningful word overlap (used when Jev is unavailable or on covert reveal).
+/// Grades a recall attempt against original sentences via meaningful word
+/// overlap (or reveals all sentences cleanly on covert reveal).
 pub fn grade_recall_locally(attempt: &str, sentences: &[String]) -> RecallGrade {
     let attempt_trim = attempt.trim();
     if attempt_trim.is_empty() {

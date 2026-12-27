@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use gpui::{AppContext, Context, Entity, EventEmitter, Subscription, Task};
 use seton_core::logic::contexts::DraftCaptureContext;
-use seton_core::{ActiveContext, ActiveContextKind, CapturePrefill, CaptureState, NoteDetail, PendingLink};
+use seton_core::{
+    ActiveContext, ActiveContextKind, CapturePrefill, CaptureState, NoteDetail, PendingLink,
+};
 
 use crate::bridge::CoreHandle;
 use crate::state::draft::{Draft, DraftEvent};
@@ -141,7 +143,7 @@ impl QuickCapture {
                 }
             }
             DraftEvent::ContextRemoved { .. }
-            | DraftEvent::SynthesisSaved(_)
+            | DraftEvent::ReviewChanged
             | DraftEvent::Cleared
             | DraftEvent::Deleted(_)
             | DraftEvent::Opened(_) => {}

@@ -10,8 +10,8 @@ use gpui::{
 use seton_core::{Density, GridDay, format_day, weekday_labels};
 
 use super::SetonShell;
-use super::widgets::{ghost_button, kbd, meta, shortcut};
-use crate::actions::ToggleCalendar;
+use super::widgets::{ghost_button, meta, tip};
+use crate::actions::{CalendarNextMonth, CalendarPrevMonth, CalendarToday, ToggleCalendar};
 use crate::state::calendar::WEEK_START;
 use crate::theme::SetonTheme;
 
@@ -79,7 +79,7 @@ impl SetonShell {
                     .children(rail_toggle)
                     .child(meta(&t).text_color(t.ink_soft).child("Calendar"))
                     .child(meta(&t).child(if month_notes == 0 {
-                        format!("Nothing written in {month_name}")
+                        format!("No notes in {month_name}")
                     } else {
                         format!(
                             "{} · {} in {month_name}",
@@ -89,14 +89,14 @@ impl SetonShell {
                     })),
             )
             .child(
-                ghost_button(&t, "calendar-back", "Back to writing")
-                    .child(kbd(&t, shortcut("D")))
+                ghost_button(&t, "calendar-back", "Back")
+                    .tooltip(tip("Back to the note", ToggleCalendar, "Workspace"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_calendar(&ToggleCalendar, window, cx);
                     })),
             );
 
-        // ── title: month in the prose voice, year as metadata ───────────
+        // ── title: month and year ───────────
         let selected_line = selected.map(|day| {
             let count = grid
                 .as_ref()
@@ -107,18 +107,12 @@ impl SetonShell {
                 line.push_str(" · ");
                 line.push_str(&plural(count, "note", "notes"));
             }
-            meta(&t)
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(div().size(px(6.0)).rounded(px(999.0)).bg(t.accent))
-                .child(div().text_color(t.ink_soft).child(line))
-                .child(div().text_color(t.faint).child("in the rail"))
+            meta(&t).text_color(t.ink_soft).child(line)
         });
 
         let title = div()
             .flex()
-            .items_end()
+            .items_start()
             .justify_between()
             .gap(px(16.0))
             .child(
@@ -130,57 +124,54 @@ impl SetonShell {
                         div()
                             .flex()
                             .items_baseline()
-                            .gap(px(12.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
-                                    .font_family(t.prose_font.clone())
-                                    .text_size(px(34.0))
-                                    .line_height(px(40.0))
+                                    .text_size(px(26.0))
+                                    .line_height(px(34.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(month_name.clone()),
                             )
                             .child(
-                                meta(&t)
-                                    .text_size(t.small_size)
+                                div()
+                                    .text_size(px(26.0))
+                                    .line_height(px(34.0))
+                                    .text_color(t.muted)
                                     .child(month.year().to_string()),
                             ),
                     )
-                    .child(div().h(px(18.0)).children(selected_line).when(
-                        selected.is_none(),
-                        |el| {
-                            el.child(
-                                meta(&t)
-                                    .text_color(t.faint)
-                                    .child("Pick a day to see what you wrote."),
-                            )
-                        },
-                    )),
+                    .child(div().h(px(18.0)).children(selected_line)),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.0))
-                    .child(ghost_button(&t, "calendar-prev", "‹").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.calendar(cx).update(cx, |c, cx| c.shift_month(-1, cx));
-                            window.focus(&this.calendar_focus, cx);
-                        },
-                    )))
                     .child(
-                        ghost_button(&t, "calendar-today", "Today").on_click(cx.listener(
-                            |this, _, window, cx| {
+                        ghost_button(&t, "calendar-prev", "‹")
+                            .tooltip(tip("Previous month", CalendarPrevMonth, "Calendar"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.calendar(cx).update(cx, |c, cx| c.shift_month(-1, cx));
+                                window.focus(&this.calendar_focus, cx);
+                            })),
+                    )
+                    .child(
+                        ghost_button(&t, "calendar-today", "Today")
+                            .tooltip(tip("Today", CalendarToday, "Calendar"))
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.calendar(cx).update(cx, |c, cx| c.jump_to_today(cx));
                                 window.focus(&this.calendar_focus, cx);
-                            },
-                        )),
+                            })),
                     )
-                    .child(ghost_button(&t, "calendar-next", "›").on_click(cx.listener(
-                        |this, _, window, cx| {
-                            this.calendar(cx).update(cx, |c, cx| c.shift_month(1, cx));
-                            window.focus(&this.calendar_focus, cx);
-                        },
-                    ))),
+                    .child(
+                        ghost_button(&t, "calendar-next", "›")
+                            .tooltip(tip("Next month", CalendarNextMonth, "Calendar"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.calendar(cx).update(cx, |c, cx| c.shift_month(1, cx));
+                                window.focus(&this.calendar_focus, cx);
+                            })),
+                    ),
             );
 
         // ── weekday labels ──────────────────────────────────────────────
@@ -191,7 +182,7 @@ impl SetonShell {
                 .flex_1()
                 .px(px(10.0))
                 .pb(px(8.0))
-                .text_color(if weekend { t.faint } else { t.muted })
+                .text_color(if weekend { t.muted } else { t.ink_soft })
                 .child(*label)
         }));
 
@@ -218,16 +209,6 @@ impl SetonShell {
             }
         }
 
-        let hints = meta(&t)
-            .flex()
-            .gap(px(14.0))
-            .text_color(t.faint)
-            .child("← → ↑ ↓  days")
-            .child("PgUp PgDn  months")
-            .child("T  today")
-            .child("↵  open day")
-            .child("Esc  back");
-
         let page = div()
             .flex()
             .flex_col()
@@ -236,8 +217,7 @@ impl SetonShell {
             .max_w(px(880.0))
             .gap(px(20.0))
             .child(title)
-            .child(div().flex().flex_col().flex_1().child(weekdays).child(rows))
-            .child(hints);
+            .child(div().flex().flex_col().flex_1().child(weekdays).child(rows));
 
         div().flex().flex_col().size_full().child(header).child(
             div()
@@ -268,13 +248,11 @@ impl SetonShell {
         let date = cell.date;
         let hover = t.hover;
         let weekend = matches!(date.weekday(), Weekday::Sat | Weekday::Sun);
-        let ink = if cell.in_month { t.accent } else { t.faint };
+        let ink = if cell.in_month { t.ink_soft } else { t.faint };
 
-        let numeral_color = if cell.is_today {
-            t.accent
-        } else if !cell.in_month {
-            t.faint
-        } else if is_selected || cell.count > 0 {
+        let numeral_color = if !cell.in_month {
+            t.muted
+        } else if is_selected || cell.is_today || cell.count > 0 {
             t.fg
         } else {
             t.muted
@@ -286,19 +264,15 @@ impl SetonShell {
             .justify_between()
             .child(
                 div()
-                    .font_family(t.prose_font.clone())
-                    .text_size(px(16.0))
+                    .text_size(px(14.0))
                     .line_height(px(20.0))
+                    .font_features(super::widgets::tabular())
+                    .when(cell.is_today, |el| el.font_weight(gpui::FontWeight::BOLD))
                     .text_color(numeral_color)
                     .child(date.day().to_string()),
             )
             .when(cell.is_today, |el| {
-                el.child(
-                    meta(t)
-                        .text_size(px(10.0))
-                        .text_color(t.accent)
-                        .child("today"),
-                )
+                el.child(meta(t).text_color(t.fg).child("Today"))
             });
 
         let bottom = div()
@@ -312,8 +286,7 @@ impl SetonShell {
             .when(cell.count > 0, |el| {
                 el.child(
                     meta(t)
-                        .text_size(px(10.5))
-                        .text_color(if is_selected { t.ink_soft } else { t.faint })
+                        .text_color(if is_selected { t.ink_soft } else { t.muted })
                         .child(cell.count.to_string()),
                 )
             });
@@ -340,27 +313,14 @@ impl SetonShell {
                 this.calendar(cx).update(cx, |c, cx| c.toggle(date, cx));
                 this.reveal_rail_for_day(window, cx);
             }))
-            // Same accent marker as the active row in the rail.
-            .when(is_selected, |el| {
-                el.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(8.0))
-                        .bottom(px(8.0))
-                        .w(px(2.0))
-                        .rounded(px(2.0))
-                        .bg(t.accent),
-                )
-            })
             .when(is_cursor, |el| {
                 el.child(
                     div()
                         .absolute()
                         .inset(px(3.0))
                         .rounded(t.radius_sm)
-                        .border_1()
-                        .border_color(t.rule),
+                        .border_2()
+                        .border_color(t.accent),
                 )
             })
             .child(top)

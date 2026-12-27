@@ -30,18 +30,15 @@ use gpui::{
     Subscription, Task, Window, div, ease_out_quint, px,
 };
 use gpui_component::input::{InputEvent, InputState, TextareaState};
-use seton_core::logic::resonance::ResonantEcho;
-use seton_core::logic::suggestions::{CommitTarget, GhostCompletion, Suggestion};
 
 use crate::actions::{
-    AcceptSuggestion, AttachClipboardUrl, AttachImage, CalendarNextDay, CalendarNextMonth,
-    CalendarNextWeek, CalendarOpenDay, CalendarPrevDay, CalendarPrevMonth, CalendarPrevWeek,
-    CalendarToday, ClearContexts, ClearSelection, CloseOverlay, ComposerBackspace, DeleteNote,
-    EnterEditMode, ExportSelection, FocusContextInput, FocusEditor, FocusSearch, NewNote,
-    NextSuggestion, OpenRailSlot, PasteImage, PrevSuggestion, PromoteGhostTag, RailNext, RailPrev,
-    RefreshAllUrlTitles, RefreshFailedUrlTitles, SaveNote, SaveNoteInPlace, SearchEscape,
-    SuggestMarginalia, ToggleCalendar, ToggleGraph, ToggleMargin, TogglePreview, ToggleSettings,
-    ToggleSidebar, ToggleStickyContexts, UndoContextRemoval,
+    AttachClipboardUrl, AttachImage, CalendarNextDay, CalendarNextMonth, CalendarNextWeek,
+    CalendarOpenDay, CalendarPrevDay, CalendarPrevMonth, CalendarPrevWeek, CalendarToday,
+    ClearSelection, CloseOverlay, DeleteNote, EnterEditMode, ExportSelection, FocusContextInput,
+    FocusSearch, NewNote, NextSuggestion, OpenRailSlot, PasteImage, PrevSuggestion,
+    PromoteGhostTag, RailNext, RailPrev, RefreshAllUrlTitles, RefreshFailedUrlTitles, SaveNote,
+    SaveNoteInPlace, SearchEscape, SuggestMarginalia, ToggleCalendar, ToggleGraph, ToggleMargin,
+    TogglePreview, ToggleSettings, ToggleSidebar, ToggleStickyContexts, UndoContextRemoval,
 };
 use crate::state::draft::DraftEvent;
 use crate::state::workspace::{ActivePane, Workspace};
@@ -54,7 +51,7 @@ const RAIL_BREAKPOINT: f32 = 900.0;
 pub(super) const MARGIN_WIDTH: f32 = 276.0;
 
 /// Minimum main-column width (px) required to dock the Living Margin beside prose.
-const MARGIN_MIN_MAIN_WIDTH: f32 = 660.0;
+const MARGIN_MIN_MAIN_WIDTH: f32 = 740.0;
 
 /// How long the primary modifier must be held alone before the rail shows its
 /// `1`–`0` quick-open badges, so fast chords (`Ctrl+K`, `Ctrl+N`) never flash them.
@@ -84,11 +81,9 @@ pub(super) struct PaletteItem {
 pub struct SetonShell {
     workspace: Entity<Workspace>,
     editor_input: Entity<TextareaState>,
-    context_input: Entity<InputState>,
     search_input: Entity<InputState>,
     rename_input: Entity<InputState>,
     pub(super) recall_input: Entity<InputState>,
-    pub(super) compare_input: Entity<InputState>,
     pub(super) tag_palette_input: Entity<InputState>,
     pub(super) sidebar_tag_rename_input: Entity<InputState>,
     focus_handle: FocusHandle,
@@ -110,14 +105,13 @@ pub struct SetonShell {
     pub(super) tag_palette_cursor: usize,
     pub(super) tag_palette_scroll: ScrollHandle,
     pub(super) sidebar_tags_scroll: ScrollHandle,
-    /// Living Margin docked beside the writing column (user preference).
+    /// Living Margin docked beside the writing column. Starts closed: writing
+    /// comes first, and the footer already names the note's tags.
     pub(super) margin_open: bool,
     /// Note id currently expanded inline ("peeked") inside the Living Margin Echoes.
     pub(super) peeked_echo: Option<String>,
     /// Veiled past note id currently showing its inline Recall input.
     pub(super) active_recall_id: Option<String>,
-    /// Past note currently open in the side-by-side Compare card (Conflict or Connection).
-    pub(super) comparing_echo: Option<ResonantEcho>,
     /// Read mode: render the body as Markdown instead of editing it.
     preview: bool,
     /// Text-context id currently being renamed in the settings drawer.
@@ -158,17 +152,12 @@ impl SetonShell {
                 .soft_wrap(true)
                 .placeholder("Start writing…")
         });
-        let context_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag or paste a link"));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
         let rename_input = cx.new(|cx| InputState::new(window, cx));
         let recall_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("What do you remember?"));
-        let compare_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Write the distinction or shared takeaway…")
-        });
         let tag_palette_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter or create a tag…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag or paste a link…"));
         let sidebar_tag_rename_input = cx.new(|cx| InputState::new(window, cx));
 
         let (draft, library, selection, graph, calendar) = {
@@ -207,11 +196,8 @@ impl SetonShell {
                     let body = detail.body.clone();
                     this.peeked_echo = None;
                     this.active_recall_id = None;
-                    this.comparing_echo = None;
                     this.editor_input
                         .update(cx, |input, cx| input.set_value(body, window, cx));
-                    this.context_input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
                     this.focus_editor(window, cx);
                     // Saved notes open for reading (rendered Markdown and
                     // math); double-click or Ctrl+E switches to editing.
@@ -223,10 +209,7 @@ impl SetonShell {
                     if *reset_editor {
                         this.peeked_echo = None;
                         this.active_recall_id = None;
-                        this.comparing_echo = None;
                         this.editor_input
-                            .update(cx, |input, cx| input.set_value("", window, cx));
-                        this.context_input
                             .update(cx, |input, cx| input.set_value("", window, cx));
                     }
                     this.flash_saved(cx);
@@ -234,10 +217,7 @@ impl SetonShell {
                 DraftEvent::Cleared => {
                     this.peeked_echo = None;
                     this.active_recall_id = None;
-                    this.comparing_echo = None;
                     this.editor_input
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    this.context_input
                         .update(cx, |input, cx| input.set_value("", window, cx));
                 }
                 DraftEvent::Deleted(id) => {
@@ -249,7 +229,7 @@ impl SetonShell {
                     }
                 }
                 DraftEvent::ContextRemoved { .. }
-                | DraftEvent::SynthesisSaved(_)
+                | DraftEvent::ReviewChanged
                 | DraftEvent::Warning(_)
                 | DraftEvent::Error(_)
                 | DraftEvent::ImagePickFinished => {}
@@ -267,26 +247,6 @@ impl SetonShell {
         );
 
         // Composer buffer → Draft.
-        subs.push(
-            cx.subscribe_in(
-                &context_input,
-                window,
-                |this, input, event, window, cx| match event {
-                    InputEvent::Change => {
-                        let value = input.read(cx).value().to_string();
-                        this.draft(cx)
-                            .update(cx, |d, cx| d.set_context_input_draft(value, cx));
-                    }
-                    InputEvent::PressEnter {
-                        secondary: false, ..
-                    } => {
-                        this.commit_composer(false, window, cx);
-                    }
-                    _ => {}
-                },
-            ),
-        );
-
         // Search buffer → Library.
         subs.push(
             cx.subscribe_in(
@@ -336,14 +296,6 @@ impl SetonShell {
         );
 
         // Compare / Synthesis input.
-        subs.push(
-            cx.subscribe_in(&compare_input, window, |this, _input, event, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.submit_compare(window, cx);
-                }
-            }),
-        );
-
         // Ctrl+T Tag Palette input.
         subs.push(cx.subscribe_in(
             &tag_palette_input,
@@ -382,11 +334,9 @@ impl SetonShell {
         let shell = Self {
             workspace,
             editor_input,
-            context_input,
             search_input,
             rename_input,
             recall_input,
-            compare_input,
             tag_palette_input,
             sidebar_tag_rename_input,
             focus_handle: cx.focus_handle(),
@@ -402,10 +352,9 @@ impl SetonShell {
             tag_palette_cursor: 0,
             tag_palette_scroll: ScrollHandle::new(),
             sidebar_tags_scroll: ScrollHandle::new(),
-            margin_open: true,
+            margin_open: false,
             peeked_echo: None,
             active_recall_id: None,
-            comparing_echo: None,
             preview: false,
             renaming: None,
             pending_delete: None,
@@ -589,46 +538,6 @@ impl SetonShell {
         cx.notify();
     }
 
-    pub(super) fn open_compare(
-        &mut self,
-        echo: ResonantEcho,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.comparing_echo = Some(echo);
-        self.compare_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        self.compare_input.update(cx, |i, cx| i.focus(window, cx));
-        cx.notify();
-    }
-
-    pub(super) fn close_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.comparing_echo.take().is_some() {
-            self.compare_input
-                .update(cx, |i, cx| i.set_value("", window, cx));
-            self.editor_input.update(cx, |i, cx| i.focus(window, cx));
-            cx.notify();
-        }
-    }
-
-    pub(super) fn submit_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(echo) = self.comparing_echo.clone() else {
-            return;
-        };
-        let line = self.compare_input.read(cx).value().trim().to_string();
-        if line.is_empty() {
-            return;
-        }
-        self.comparing_echo = None;
-        self.compare_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        self.draft(cx).update(cx, |d, cx| {
-            d.save_synthesis(line, echo.id, echo.relation, echo.tags, cx);
-        });
-        self.editor_input.update(cx, |i, cx| i.focus(window, cx));
-        cx.notify();
-    }
-
     pub(super) fn on_promote_ghost_tag(
         &mut self,
         action: &PromoteGhostTag,
@@ -685,8 +594,9 @@ impl SetonShell {
         }
         let t = SetonTheme::get(cx);
         Some(
-            widgets::ghost_button(t, "show-rail", "☰ Notes")
+            widgets::ghost_button(t, "show-rail", "Notes")
                 .ml(px(-8.0))
+                .tooltip(widgets::tip("Show notes", ToggleSidebar, "Workspace"))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.on_toggle_sidebar(&ToggleSidebar, window, cx);
                 }))
@@ -835,94 +745,6 @@ impl SetonShell {
         cx.notify();
     }
 
-    /// Commits the composer via `resolve_commit_target`:
-    /// - URLs (explicit or schemeless) attach as URL chips.
-    /// - Arrow-selected suggestions commit that exact row.
-    /// - `Tab` (`accept_suggestion = true`) accepts the inline ghost completion
-    ///   or the first suggestion (including a clipboard URL).
-    /// - `Enter` without arrowing commits the exact typed tag without hijacking
-    ///   novel prefixes into longer existing tags.
-    pub(super) fn commit_composer(
-        &mut self,
-        accept_suggestion: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let target = {
-            let ws = self.workspace.read(cx);
-            let lib = ws.library.read(cx);
-            let draft = ws.draft.read(cx);
-            let clip_url = draft.clipboard_url(cx);
-            draft.resolve_composer_commit(
-                lib.known_text_contexts(),
-                lib.text_context_relationships(),
-                clip_url.as_deref(),
-                accept_suggestion,
-            )
-        };
-
-        let Some(target) = target else {
-            return false;
-        };
-
-        let draft = self.draft(cx);
-        match target {
-            CommitTarget::Url(url) => {
-                draft.update(cx, |d, cx| d.add_url_context(url, cx));
-            }
-            CommitTarget::Tag(label) => {
-                draft.update(cx, |d, cx| d.add_text_context(label, cx));
-            }
-        }
-        self.context_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-        true
-    }
-
-    pub(super) fn commit_suggestion(
-        &mut self,
-        suggestion: &Suggestion,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let draft = self.draft(cx);
-        match suggestion.kind {
-            seton_core::logic::suggestions::SuggestionKind::ClipboardUrl => {
-                draft.update(cx, |d, cx| d.add_url_context(suggestion.label.clone(), cx));
-            }
-            seton_core::logic::suggestions::SuggestionKind::Existing
-            | seton_core::logic::suggestions::SuggestionKind::Create => {
-                draft.update(cx, |d, cx| d.add_text_context(suggestion.label.clone(), cx));
-            }
-        }
-        self.context_input
-            .update(cx, |i, cx| i.set_value("", window, cx));
-    }
-
-    pub(super) fn suggestion_belt(&self, cx: &App) -> Vec<Suggestion> {
-        let ws = self.workspace.read(cx);
-        let lib = ws.library.read(cx);
-        let draft = ws.draft.read(cx);
-        let clip_url = draft.clipboard_url(cx);
-        draft.suggestions(
-            lib.known_text_contexts(),
-            lib.text_context_relationships(),
-            clip_url.as_deref(),
-        )
-    }
-
-    pub(super) fn ghost_completion(&self, cx: &App) -> Option<GhostCompletion> {
-        let ws = self.workspace.read(cx);
-        let lib = ws.library.read(cx);
-        let draft = ws.draft.read(cx);
-        let clip_url = draft.clipboard_url(cx);
-        draft.ghost_completion(
-            lib.known_text_contexts(),
-            lib.text_context_relationships(),
-            clip_url.as_deref(),
-        )
-    }
-
     pub(super) fn unattached_prose_urls(&self, cx: &App) -> Vec<String> {
         self.draft(cx).read(cx).unattached_prose_urls()
     }
@@ -1001,22 +823,16 @@ impl SetonShell {
 
     // ── action handlers ─────────────────────────────────────────────────
 
-    fn on_save(&mut self, _: &SaveNote, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.context_input.read(cx).value().trim().is_empty() {
-            self.commit_composer(false, window, cx);
-        }
+    fn on_save(&mut self, _: &SaveNote, _: &mut Window, cx: &mut Context<Self>) {
         self.draft(cx).update(cx, |d, cx| d.save(cx));
     }
 
     fn on_save_in_place(
         &mut self,
         _: &SaveNoteInPlace,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.context_input.read(cx).value().trim().is_empty() {
-            self.commit_composer(false, window, cx);
-        }
         let already_clean = self.draft(cx).update(cx, |d, cx| d.save_in_place(cx));
         if already_clean {
             self.flash_saved(cx);
@@ -1033,11 +849,9 @@ impl SetonShell {
             || self.workspace.read(cx).active_pane != ActivePane::Editor
             || self.settings_open
             || self.tag_palette_open
-            || self.comparing_echo.is_some()
             || self.active_recall_id.is_some()
             || self.sidebar_tag_renaming.is_some()
             || self.search_input.focus_handle(cx).is_focused(window)
-            || self.context_input.focus_handle(cx).is_focused(window)
         {
             cx.propagate();
             return;
@@ -1067,10 +881,6 @@ impl SetonShell {
         self.show_rail(window);
         self.search_input.update(cx, |i, cx| i.focus(window, cx));
         cx.notify();
-    }
-
-    fn on_focus_editor(&mut self, _: &FocusEditor, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus_editor(window, cx);
     }
 
     pub(super) fn toggle_filter_tag(
@@ -1285,7 +1095,8 @@ impl SetonShell {
         if self.tag_palette_open {
             self.close_tag_palette(window, cx);
         } else {
-            self.draft(cx).update(cx, |d, cx| d.refresh_clipboard_url(cx));
+            self.draft(cx)
+                .update(cx, |d, cx| d.refresh_clipboard_url(cx));
             self.open_tag_palette(window, cx);
         }
     }
@@ -1484,8 +1295,6 @@ impl SetonShell {
             self.sidebar_tag_renaming = None;
             window.focus(&self.focus_handle, cx);
             cx.notify();
-        } else if self.comparing_echo.is_some() {
-            self.close_compare(window, cx);
         } else if self.active_recall_id.is_some() {
             self.active_recall_id = None;
             self.editor_input.update(cx, |i, cx| i.focus(window, cx));
@@ -1514,12 +1323,15 @@ impl SetonShell {
             self.calendar(cx).update(cx, |c, cx| c.select(None, cx));
         } else if !self.library(cx).read(cx).active_filter_labels().is_empty() {
             self.graph(cx).update(cx, |g, cx| g.clear_filter(cx));
+        } else if self.library(cx).read(cx).is_unreviewed_only() {
+            self.library(cx)
+                .update(cx, |l, cx| l.set_unreviewed_only(false, cx));
         } else {
             cx.propagate();
         }
     }
 
-    fn on_paste_image(&mut self, _: &PasteImage, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_paste_image(&mut self, _: &PasteImage, _: &mut Window, cx: &mut Context<Self>) {
         let has_image = cx.read_from_clipboard().is_some_and(|item| {
             item.entries()
                 .iter()
@@ -1530,21 +1342,6 @@ impl SetonShell {
                 d.paste_clipboard_image(cx);
             });
             return;
-        }
-
-        // In the context composer, pasting a URL auto-commits it as a URL chip.
-        let composer_focused = self
-            .context_input
-            .read(cx)
-            .focus_handle(cx)
-            .is_focused(window);
-        if composer_focused {
-            let pasted_url = self.draft(cx).update(cx, |d, cx| d.paste_clipboard_url(cx));
-            if pasted_url {
-                self.context_input
-                    .update(cx, |i, cx| i.set_value("", window, cx));
-                return;
-            }
         }
 
         // Plain text: let the focused input handle its own paste.
@@ -1571,73 +1368,26 @@ impl SetonShell {
         }
     }
 
-    fn on_accept_suggestion(
-        &mut self,
-        _: &AcceptSuggestion,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.commit_composer(true, window, cx) {
+    /// ↑/↓ walk the tag picker, the only suggestion list in the main window.
+    fn move_palette_cursor(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let len = self.tag_palette_items(cx).len();
+        if !self.tag_palette_open || len == 0 {
             cx.propagate();
+            return;
         }
+        self.tag_palette_cursor =
+            (self.tag_palette_cursor as isize + delta).rem_euclid(len as isize) as usize;
+        self.tag_palette_scroll
+            .scroll_to_item(self.tag_palette_cursor);
+        cx.notify();
     }
 
     fn on_next_suggestion(&mut self, _: &NextSuggestion, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tag_palette_open {
-            let len = self.tag_palette_items(cx).len();
-            if len > 0 {
-                self.tag_palette_cursor = (self.tag_palette_cursor + 1) % len;
-                self.tag_palette_scroll
-                    .scroll_to_item(self.tag_palette_cursor);
-                cx.notify();
-            }
-            return;
-        }
-        let len = self.suggestion_belt(cx).len();
-        if len == 0 {
-            cx.propagate();
-            return;
-        }
-        self.draft(cx)
-            .update(cx, |d, cx| d.next_suggestion(len, cx));
+        self.move_palette_cursor(1, cx);
     }
 
     fn on_prev_suggestion(&mut self, _: &PrevSuggestion, _: &mut Window, cx: &mut Context<Self>) {
-        if self.tag_palette_open {
-            let len = self.tag_palette_items(cx).len();
-            if len > 0 {
-                self.tag_palette_cursor = (self.tag_palette_cursor + len - 1) % len;
-                self.tag_palette_scroll
-                    .scroll_to_item(self.tag_palette_cursor);
-                cx.notify();
-            }
-            return;
-        }
-        let len = self.suggestion_belt(cx).len();
-        if len == 0 {
-            cx.propagate();
-            return;
-        }
-        self.draft(cx)
-            .update(cx, |d, cx| d.prev_suggestion(len, cx));
-    }
-
-    fn on_composer_backspace(
-        &mut self,
-        _: &ComposerBackspace,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.context_input.read(cx).value().is_empty() {
-            cx.propagate();
-            return;
-        }
-        let handled = self
-            .draft(cx)
-            .update(cx, |d, cx| d.handle_empty_backspace(cx));
-        if !handled {
-            cx.propagate();
-        }
+        self.move_palette_cursor(-1, cx);
     }
 
     pub(super) fn on_toggle_sticky(
@@ -1656,17 +1406,6 @@ impl SetonShell {
             "Sticky tags off"
         };
         self.workspace.update(cx, |ws, cx| ws.show_toast(msg, cx));
-    }
-
-    pub(super) fn on_clear_contexts(
-        &mut self,
-        _: &ClearContexts,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.draft(cx).update(cx, |d, cx| {
-            d.clear_contexts(cx);
-        });
     }
 
     fn on_undo_context_removal(
@@ -1708,7 +1447,7 @@ impl SetonShell {
         let toast = self.workspace.read(cx).toast.clone()?;
         let message = toast.message.clone();
         let action_label = toast.action_label.clone();
-        let (accent, bg) = (t.accent, t.bg);
+        let bg = t.bg;
         Some(
             div()
                 .absolute()
@@ -1744,9 +1483,8 @@ impl SetonShell {
                                         .px(px(10.0))
                                         .rounded(t.radius_sm)
                                         .cursor_pointer()
-                                        .text_color(accent)
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .hover(move |s| s.bg(accent).text_color(bg))
+                                        .hover(move |s| s.bg(bg.opacity(0.14)))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.workspace
                                                 .update(cx, |ws, cx| ws.trigger_toast_action(cx));
@@ -1794,7 +1532,6 @@ impl Render for SetonShell {
             .on_action(cx.listener(Self::on_new))
             .on_action(cx.listener(Self::on_delete))
             .on_action(cx.listener(Self::on_focus_search))
-            .on_action(cx.listener(Self::on_focus_editor))
             .on_action(cx.listener(Self::on_focus_composer))
             .on_action(cx.listener(Self::on_toggle_graph))
             .on_action(cx.listener(Self::on_toggle_calendar))
@@ -1822,12 +1559,9 @@ impl Render for SetonShell {
             .on_action(cx.listener(Self::on_paste_image))
             .on_action(cx.listener(Self::on_attach_image))
             .on_action(cx.listener(Self::on_attach_clipboard_url))
-            .on_action(cx.listener(Self::on_accept_suggestion))
             .on_action(cx.listener(Self::on_next_suggestion))
             .on_action(cx.listener(Self::on_prev_suggestion))
-            .on_action(cx.listener(Self::on_composer_backspace))
             .on_action(cx.listener(Self::on_toggle_sticky))
-            .on_action(cx.listener(Self::on_clear_contexts))
             .on_action(cx.listener(Self::on_undo_context_removal))
             .on_action(cx.listener(Self::on_export))
             .on_action(cx.listener(Self::on_clear_selection))

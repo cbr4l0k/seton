@@ -10,13 +10,13 @@ use uuid::Uuid;
 
 use crate::domain::capture_context::{CaptureContext, CaptureContextInput, CaptureContextKind};
 use crate::domain::note::{
-    AnalysisStatus, DayCounts, DayNotes, EditableTextContext, HighlightedText, KnownTextContext,
-    MatchedTag, NoteDetail, NoteSearchResult, RecentNote, TextContextRelationship,
+    DayCounts, DayNotes, EditableTextContext, HighlightedText, KnownTextContext, MatchedTag,
+    NoteDetail, NoteSearchResult, RecentNote, ReviewNotes, TextContextRelationship,
     TextContextSuggestionData, UrlLabelLookup,
 };
 use crate::error::{CoreError, CoreResult};
 use crate::logic::format::preview_text;
-use crate::logic::memory::{MemoryState, NoteRelation, is_note_due_for_recall};
+use crate::logic::memory::{MemoryState, is_note_due_for_recall};
 use crate::logic::resonance::{ResonantEcho, extract_echo_keywords};
 use crate::logic::highlight::{
     HIGHLIGHT_END_STR, HIGHLIGHT_START, HIGHLIGHT_START_STR, parse_highlighted_text,
@@ -59,7 +59,7 @@ pub struct SaveNoteInput {
     pub note_id: Option<String>,
     pub body: String,
     pub capture_contexts: Vec<CaptureContextInput>,
-    pub request_analysis: bool,
+    pub known_tags: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +94,26 @@ impl NoteRepository {
         &self.paths
     }
 
+    async fn begin_immediate(&self) -> CoreResult<sqlx::Transaction<'static, Sqlite>> {
+        Ok(self.pool.begin_with("BEGIN IMMEDIATE").await?)
+    }
+
+    /// Reads SQLite's per-connection `PRAGMA data_version`, which increments
+    /// whenever another connection commits to the database file.
+    pub async fn data_version(&self) -> CoreResult<i64> {
+        let version: i64 = sqlx::query_scalar("PRAGMA data_version")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(version)
+    }
+
+    pub async fn count_unreviewed_notes(&self) -> CoreResult<u32> {
+        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notes WHERE reviewed_at IS NULL")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(u32::try_from(total).unwrap_or(u32::MAX))
+    }
+
     /// Recovers any URL title jobs left `in_progress` by an unclean shutdown.
     pub async fn recover_stuck_url_title_jobs(&self) -> CoreResult<u64> {
         let result = sqlx::query(
@@ -119,31 +139,79 @@ impl NoteRepository {
             .clone()
             .unwrap_or_else(|| Uuid::new_v4().to_string());
         let now = now_timestamp();
-        let analysis_status = if input.request_analysis {
-            AnalysisStatus::Requested
-        } else {
-            AnalysisStatus::NotRequested
-        };
-        let analysis_requested_at = input.request_analysis.then(|| now.clone());
-        let content_hash = compute_content_hash(body, &input.capture_contexts);
 
-        let mut tx = self.pool.begin().await?;
-        let existing_created_at: Option<String> =
-            sqlx::query_scalar("SELECT created_at FROM notes WHERE id = ?")
+        let mut tx = self.begin_immediate().await?;
+        let existing_note: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT body, reviewed_at FROM notes WHERE id = ?")
                 .bind(&note_id)
                 .fetch_optional(&mut *tx)
                 .await?;
 
-        if existing_created_at.is_some() {
+        let mut effective_contexts = input.capture_contexts.clone();
+        let existing_state = if let Some((existing_body, existing_reviewed_at)) = existing_note {
+            let existing_contexts = load_note_capture_contexts_with(&mut *tx, &note_id).await?;
+            let existing_non_text_sig = non_text_content_signature(&existing_contexts);
+
+            if let Some(known_tags) = &input.known_tags {
+                let known_norm: HashSet<String> = known_tags
+                    .iter()
+                    .filter_map(|tag| normalized_text_label(Some(tag)).map(|(_, norm)| norm))
+                    .collect();
+                let mut input_norm: HashSet<String> = effective_contexts
+                    .iter()
+                    .filter_map(|ctx| match ctx {
+                        CaptureContextInput::Text { text } => {
+                            normalized_text_label(Some(text)).map(|(_, norm)| norm)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+
+                for ctx in &existing_contexts {
+                    if !matches!(ctx.kind, CaptureContextKind::Text) {
+                        continue;
+                    }
+                    let Some((label, norm)) = normalized_text_label(ctx.text_value.as_deref())
+                    else {
+                        continue;
+                    };
+                    if !known_norm.contains(&norm) && input_norm.insert(norm) {
+                        effective_contexts.push(CaptureContextInput::Text { text: label });
+                    }
+                }
+            }
+
+            Some((existing_body, existing_reviewed_at, existing_non_text_sig))
+        } else {
+            None
+        };
+
+        let mut persisted_contexts = Vec::with_capacity(effective_contexts.len());
+        for context in &effective_contexts {
+            persisted_contexts
+                .push(persist_capture_context(&self.paths, &mut tx, &note_id, context).await?);
+        }
+
+        let content_hash = compute_content_hash(body, &effective_contexts);
+
+        if let Some((existing_body, existing_reviewed_at, existing_non_text_sig)) = existing_state {
+            let new_non_text_sig = non_text_content_signature(&persisted_contexts);
+            let content_changed =
+                existing_body != body || existing_non_text_sig != new_non_text_sig;
+            let next_reviewed_at = if content_changed {
+                None
+            } else {
+                existing_reviewed_at
+            };
+
             sqlx::query(
                 "UPDATE notes
-                 SET body = ?, content_hash = ?, analysis_status = ?, analysis_requested_at = ?, updated_at = ?
+                 SET body = ?, content_hash = ?, reviewed_at = ?, updated_at = ?
                  WHERE id = ?",
             )
             .bind(body)
             .bind(&content_hash)
-            .bind(analysis_status.as_str())
-            .bind(analysis_requested_at.as_deref())
+            .bind(next_reviewed_at.as_deref())
             .bind(&now)
             .bind(&note_id)
             .execute(&mut *tx)
@@ -156,14 +224,12 @@ impl NoteRepository {
         } else {
             sqlx::query(
                 "INSERT INTO notes (
-                    id, body, content_hash, analysis_status, analysis_requested_at, last_opened_at, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+                    id, body, content_hash, analysis_status, analysis_requested_at, last_opened_at, created_at, updated_at, reviewed_at
+                 ) VALUES (?, ?, ?, 'not_requested', NULL, NULL, ?, ?, NULL)",
             )
             .bind(&note_id)
             .bind(body)
             .bind(&content_hash)
-            .bind(analysis_status.as_str())
-            .bind(analysis_requested_at.as_deref())
             .bind(&now)
             .bind(&now)
             .execute(&mut *tx)
@@ -172,10 +238,7 @@ impl NoteRepository {
 
         let mut urls_to_enqueue = BTreeSet::new();
 
-        for context in &input.capture_contexts {
-            let persisted =
-                persist_capture_context(&self.paths, &mut tx, &note_id, context).await?;
-
+        for persisted in &persisted_contexts {
             sqlx::query(
                 "INSERT INTO capture_contexts (
                     id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, created_at, updated_at
@@ -226,7 +289,7 @@ impl NoteRepository {
 
     pub async fn get_note(&self, note_id: &str) -> CoreResult<Option<NoteDetail>> {
         let note = sqlx::query_as::<_, NoteRow>(
-            "SELECT id, body, content_hash, analysis_status, analysis_requested_at, last_opened_at, created_at, updated_at
+            "SELECT id, body, content_hash, reviewed_at, last_opened_at, created_at, updated_at
              FROM notes WHERE id = ?",
         )
         .bind(note_id)
@@ -237,46 +300,207 @@ impl NoteRepository {
             return Ok(None);
         };
 
-        let capture_contexts = sqlx::query_as::<_, CaptureContextRow>(
-            "SELECT
-                capture_contexts.id,
-                capture_contexts.note_id,
-                capture_contexts.context_type,
-                capture_contexts.text_context_id,
-                COALESCE(text_contexts.label, capture_contexts.text_value) AS text_value,
-                capture_contexts.url_value,
-                capture_contexts.url_label,
-                capture_contexts.url_title_status,
-                capture_contexts.url_title_error,
-                capture_contexts.url_title_fetched_at,
-                capture_contexts.source_path,
-                capture_contexts.managed_path,
-                capture_contexts.quote,
-                capture_contexts.created_at,
-                capture_contexts.updated_at
-             FROM capture_contexts
-             LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
-             WHERE note_id = ?
-             ORDER BY capture_contexts.created_at ASC, capture_contexts.id ASC",
-        )
-        .bind(note_id)
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(CaptureContextRow::into_domain)
-        .collect::<CoreResult<Vec<_>>>()?;
+        let capture_contexts = load_note_capture_contexts_with(&self.pool, note_id).await?;
 
         Ok(Some(NoteDetail {
             id: note.id,
             body: note.body,
             content_hash: note.content_hash,
-            analysis_status: parse_analysis_status(&note.analysis_status)?,
-            analysis_requested_at: note.analysis_requested_at,
+            reviewed_at: note.reviewed_at,
             last_opened_at: note.last_opened_at,
             created_at: note.created_at,
             updated_at: note.updated_at,
             capture_contexts,
         }))
+    }
+
+    pub async fn set_note_reviewed(&self, note_id: &str, reviewed: bool) -> CoreResult<NoteDetail> {
+        let reviewed_at = reviewed.then(now_timestamp);
+
+        let updated = sqlx::query("UPDATE notes SET reviewed_at = ? WHERE id = ?")
+            .bind(reviewed_at.as_deref())
+            .bind(note_id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+
+        if updated == 0 {
+            return Err(CoreError::NotFound(format!("note not found: {note_id}")));
+        }
+
+        self.get_note(note_id)
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("note not found: {note_id}")))
+    }
+
+    /// Lists notes filtered by review status (`Some(false)` = unreviewed,
+    /// `Some(true)` = reviewed, `None` = all), ordered newest created first.
+    /// `total` ignores `limit` and `offset`.
+    pub async fn list_notes_by_review(
+        &self,
+        reviewed: Option<bool>,
+        limit: i64,
+        offset: i64,
+    ) -> CoreResult<ReviewNotes> {
+        let limit = limit.max(0);
+        let offset = offset.max(0);
+        let where_clause = match reviewed {
+            Some(false) => "WHERE reviewed_at IS NULL",
+            Some(true) => "WHERE reviewed_at IS NOT NULL",
+            None => "",
+        };
+
+        let mut tx = self.pool.begin().await?;
+
+        let count_sql = format!("SELECT COUNT(*) FROM notes {where_clause}");
+        let total_i64: i64 = sqlx::query_scalar(&count_sql).fetch_one(&mut *tx).await?;
+        let total = u32::try_from(total_i64).unwrap_or(u32::MAX);
+
+        let rows_sql = format!(
+            "SELECT id, body, last_opened_at, created_at, updated_at, reviewed_at
+             FROM notes
+             {where_clause}
+             ORDER BY created_at DESC, id DESC
+             LIMIT ? OFFSET ?"
+        );
+        let rows = sqlx::query_as::<_, RecentNoteRow>(&rows_sql)
+            .bind(limit)
+            .bind(offset)
+            .fetch_all(&mut *tx)
+            .await?;
+
+        let note_ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        let text_context_labels =
+            Self::load_note_text_context_labels_with(&mut *tx, &note_ids).await?;
+
+        let notes = rows
+            .into_iter()
+            .map(|row| RecentNote {
+                text_context_labels: text_context_labels
+                    .get(&row.id)
+                    .cloned()
+                    .unwrap_or_default(),
+                reviewed: row.reviewed_at.is_some(),
+                id: row.id,
+                preview: preview_text(&row.body),
+                last_opened_at: row.last_opened_at,
+                created_at: row.created_at,
+                updated_at: row.updated_at,
+            })
+            .collect();
+
+        Ok(ReviewNotes { notes, total })
+    }
+
+    /// Adds tags only. Never removes a tag, never edits the body.
+    pub async fn assign_tags(
+        &self,
+        note_id: &str,
+        expected_updated_at: &str,
+        labels: &[String],
+        mark_reviewed: bool,
+    ) -> CoreResult<NoteDetail> {
+        let mut cleaned_labels: Vec<(String, String)> = Vec::new();
+        let mut seen_input: HashSet<String> = HashSet::new();
+
+        for raw in labels {
+            let trimmed = raw.trim().trim_start_matches('#').trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::Invalid("tag label cannot be empty".into()));
+            }
+            let norm = trimmed.to_lowercase();
+            if seen_input.insert(norm.clone()) {
+                cleaned_labels.push((trimmed.to_string(), norm));
+            }
+        }
+
+        let mut tx = self.begin_immediate().await?;
+        let note_row: Option<(String, String)> =
+            sqlx::query_as("SELECT body, updated_at FROM notes WHERE id = ?")
+                .bind(note_id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+        let Some((body, current_updated_at)) = note_row else {
+            return Err(CoreError::NotFound(format!("note not found: {note_id}")));
+        };
+
+        if current_updated_at != expected_updated_at {
+            return Err(CoreError::Invalid(
+                "note changed since it was read; read it again".into(),
+            ));
+        }
+
+        let existing_contexts = load_note_capture_contexts_with(&mut *tx, note_id).await?;
+        let mut existing_norms: HashSet<String> = existing_contexts
+            .iter()
+            .filter(|ctx| matches!(ctx.kind, CaptureContextKind::Text))
+            .filter_map(|ctx| normalized_text_label(ctx.text_value.as_deref()).map(|(_, n)| n))
+            .collect();
+
+        let mut tags_added = false;
+
+        for (label, norm) in cleaned_labels {
+            if !existing_norms.insert(norm) {
+                continue;
+            }
+            let text_context_id = find_or_create_text_context(&mut tx, &label).await?;
+            let id = Uuid::new_v4().to_string();
+            let tag_now = now_timestamp();
+            sqlx::query(
+                "INSERT INTO capture_contexts (
+                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, created_at, updated_at
+                 ) VALUES (?, ?, 'text', ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)",
+            )
+            .bind(&id)
+            .bind(note_id)
+            .bind(&text_context_id)
+            .bind(&tag_now)
+            .bind(&tag_now)
+            .execute(&mut *tx)
+            .await?;
+            tags_added = true;
+        }
+
+        let now = now_timestamp();
+
+        if tags_added {
+            let all_contexts = load_note_capture_contexts_with(&mut *tx, note_id).await?;
+            let hash_inputs: Vec<CaptureContextInput> = all_contexts
+                .iter()
+                .filter_map(domain_context_to_hash_input)
+                .collect();
+            let content_hash = compute_content_hash(&body, &hash_inputs);
+
+            if mark_reviewed {
+                sqlx::query("UPDATE notes SET content_hash = ?, reviewed_at = ? WHERE id = ?")
+                    .bind(&content_hash)
+                    .bind(&now)
+                    .bind(note_id)
+                    .execute(&mut *tx)
+                    .await?;
+            } else {
+                sqlx::query("UPDATE notes SET content_hash = ? WHERE id = ?")
+                    .bind(&content_hash)
+                    .bind(note_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+
+            upsert_note_search_index(&mut tx, note_id, &body).await?;
+        } else if mark_reviewed {
+            sqlx::query("UPDATE notes SET reviewed_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(note_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        tx.commit().await?;
+
+        self.get_note(note_id)
+            .await?
+            .ok_or_else(|| CoreError::NotFound(format!("note not found: {note_id}")))
     }
 
     pub async fn open_note(&self, note_id: &str) -> CoreResult<NoteDetail> {
@@ -295,7 +519,7 @@ impl NoteRepository {
 
     pub async fn list_recent_notes(&self, limit: i64) -> CoreResult<Vec<RecentNote>> {
         let rows = sqlx::query_as::<_, RecentNoteRow>(
-            "SELECT id, body, last_opened_at, created_at, updated_at
+            "SELECT id, body, last_opened_at, created_at, updated_at, reviewed_at
              FROM notes
              ORDER BY COALESCE(last_opened_at, updated_at) DESC, updated_at DESC
              LIMIT ?",
@@ -314,6 +538,7 @@ impl NoteRepository {
                     .get(&row.id)
                     .cloned()
                     .unwrap_or_default(),
+                reviewed: row.reviewed_at.is_some(),
                 id: row.id,
                 preview: preview_text(&row.body),
                 last_opened_at: row.last_opened_at,
@@ -324,7 +549,7 @@ impl NoteRepository {
     }
 
     pub async fn delete_note(&self, note_id: &str) -> CoreResult<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         sqlx::query("DELETE FROM note_search WHERE note_id = ?")
             .bind(note_id)
@@ -355,6 +580,7 @@ impl NoteRepository {
                 ) AS preview,
                 notes.last_opened_at,
                 notes.updated_at,
+                notes.reviewed_at,
                 highlight(note_search, 2, ?, ?) AS highlighted_tags
              FROM note_search
              JOIN notes ON notes.id = note_search.note_id
@@ -504,76 +730,7 @@ impl NoteRepository {
                     tags,
                     shared_tags,
                     matched_terms,
-                    semantic_score: None,
-                    relation: if is_due {
-                        NoteRelation::Recall
-                    } else {
-                        NoteRelation::Related
-                    },
                     is_due,
-                    relation_note: None,
-                    source_label,
-                }
-            })
-            .collect())
-    }
-
-    /// Loads recent notes (excluding `exclude_note_id`) as fallback candidates
-    /// for semantic Jev echo discovery when lexical FTS5 finds fewer than 6 hits.
-    pub async fn list_recent_echo_candidates(
-        &self,
-        exclude_note_id: Option<&str>,
-        limit: i64,
-    ) -> CoreResult<Vec<ResonantEcho>> {
-        let fetch_limit = (limit.max(1) + 1).min(12);
-        let rows = sqlx::query_as::<_, (String, String, String)>(
-            "SELECT id, body, updated_at
-             FROM notes
-             ORDER BY COALESCE(last_opened_at, updated_at) DESC
-             LIMIT ?",
-        )
-        .bind(fetch_limit)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let filtered: Vec<(String, String, String)> = rows
-            .into_iter()
-            .filter(|(id, _, _)| exclude_note_id != Some(id.as_str()))
-            .take(limit.max(0) as usize)
-            .collect();
-
-        if filtered.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let note_ids: Vec<String> = filtered.iter().map(|(id, _, _)| id.clone()).collect();
-        let labels_by_note = self.load_note_text_context_labels(&note_ids).await?;
-        let memory_by_note = self.load_note_memories(&note_ids).await?;
-        let source_by_note = self.load_note_primary_source_labels(&note_ids).await?;
-        let now = Utc::now();
-
-        Ok(filtered
-            .into_iter()
-            .map(|(id, body, updated_at)| {
-                let tags = labels_by_note.get(&id).cloned().unwrap_or_default();
-                let is_due = is_note_due_for_recall(memory_by_note.get(&id), &updated_at, now);
-                let source_label = source_by_note.get(&id).cloned();
-                ResonantEcho {
-                    id,
-                    preview: preview_text(&body),
-                    body_excerpt: truncate_excerpt(&body, 280),
-                    updated_at,
-                    tags,
-                    shared_tags: Vec::new(),
-                    matched_terms: Vec::new(),
-                    semantic_score: None,
-                    relation: if is_due {
-                        NoteRelation::Recall
-                    } else {
-                        NoteRelation::Related
-                    },
-                    is_due,
-                    relation_note: None,
                     source_label,
                 }
             })
@@ -619,28 +776,6 @@ impl NoteRepository {
         .bind(state.reps)
         .bind(&state.last_reviewed_at)
         .bind(&state.due_at)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    pub async fn record_note_link(
-        &self,
-        synthesis_note_id: &str,
-        source_a_id: Option<&str>,
-        source_b_id: &str,
-        relation: NoteRelation,
-    ) -> CoreResult<()> {
-        sqlx::query(
-            "INSERT INTO note_links (id, synthesis_note_id, source_a_id, source_b_id, relation, created_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(synthesis_note_id)
-        .bind(source_a_id)
-        .bind(source_b_id)
-        .bind(relation.as_link_str())
-        .bind(now_timestamp())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -740,7 +875,8 @@ impl NoteRepository {
                 notes.body,
                 notes.last_opened_at,
                 notes.created_at,
-                notes.updated_at
+                notes.updated_at,
+                notes.reviewed_at
              FROM notes
              JOIN capture_contexts ON capture_contexts.note_id = notes.id
              LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
@@ -757,7 +893,7 @@ impl NoteRepository {
 
         query.push(
             ")
-             GROUP BY notes.id, notes.body, notes.last_opened_at, notes.created_at, notes.updated_at
+             GROUP BY notes.id, notes.body, notes.last_opened_at, notes.created_at, notes.updated_at, notes.reviewed_at
              HAVING COUNT(DISTINCT COALESCE(text_contexts.normalized_label, LOWER(TRIM(capture_contexts.text_value)))) = ",
         );
         query.push_bind(normalized_labels.len() as i64);
@@ -782,6 +918,7 @@ impl NoteRepository {
                     .get(&row.id)
                     .cloned()
                     .unwrap_or_default(),
+                reviewed: row.reviewed_at.is_some(),
                 id: row.id,
                 preview: preview_text(&row.body),
                 last_opened_at: row.last_opened_at,
@@ -882,7 +1019,7 @@ impl NoteRepository {
         // Chunk IN-clauses so even very large custom limits stay well below SQLite's bind cap.
         for chunk in selected_ids.chunks(500) {
             let mut query = QueryBuilder::<Sqlite>::new(
-                "SELECT id, body, last_opened_at, created_at, updated_at
+                "SELECT id, body, last_opened_at, created_at, updated_at, reviewed_at
                  FROM notes
                  WHERE id IN (",
             );
@@ -912,6 +1049,7 @@ impl NoteRepository {
                 let row = hydrated.remove(&id)?;
                 Some(RecentNote {
                     text_context_labels: text_context_labels.remove(&id).unwrap_or_default(),
+                    reviewed: row.reviewed_at.is_some(),
                     id: row.id,
                     preview: preview_text(&row.body),
                     last_opened_at: row.last_opened_at,
@@ -1114,7 +1252,7 @@ impl NoteRepository {
         }
 
         let normalized_label = trimmed.to_lowercase();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         let existing_duplicate: Option<String> = sqlx::query_scalar(
             "SELECT id FROM text_contexts WHERE normalized_label = ? AND id != ?",
@@ -1181,7 +1319,7 @@ impl NoteRepository {
             ));
         }
         let normalized_label = trimmed.to_lowercase();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         let existing_target: Option<(String, String)> = sqlx::query_as(
             "SELECT id, label FROM text_contexts WHERE normalized_label = ? AND id != ?",
@@ -1248,7 +1386,7 @@ impl NoteRepository {
 
     /// Permanently deletes a tag and detaches it from all notes.
     pub async fn delete_text_context(&self, text_context_id: &str) -> CoreResult<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
 
         let affected_notes: Vec<(String, String)> = sqlx::query_as(
             "SELECT DISTINCT notes.id, notes.body
@@ -1291,7 +1429,7 @@ impl NoteRepository {
     /// Picks and processes the oldest pending URL title job.
     /// Returns `Ok(Some(ProcessedUrlTitleJob))` when a job was processed, or `Ok(None)` when idle.
     pub async fn process_next_url_title_job(&self) -> CoreResult<Option<ProcessedUrlTitleJob>> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let job_url: Option<String> = sqlx::query_scalar(
             "SELECT url
              FROM url_title_jobs
@@ -1325,7 +1463,7 @@ impl NoteRepository {
         tx.commit().await?;
 
         let metadata = fetch_url_metadata(&*self.url_title_fetcher, &url).await;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         apply_url_metadata_to_existing_contexts(&mut tx, &url, &metadata).await?;
         let job_status = if metadata.status == UrlTitleStatus::Failed {
             UrlTitleJobStatus::Failed
@@ -1455,7 +1593,7 @@ impl NoteRepository {
     }
 
     async fn enqueue_url_title_refresh(&self, scope: UrlTitleRefreshScope) -> CoreResult<()> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.begin_immediate().await?;
         let rows: Vec<(String,)> = sqlx::query_as(match scope {
             UrlTitleRefreshScope::Failed => {
                 "SELECT DISTINCT url_value
@@ -1505,8 +1643,7 @@ struct NoteRow {
     id: String,
     body: String,
     content_hash: String,
-    analysis_status: String,
-    analysis_requested_at: Option<String>,
+    reviewed_at: Option<String>,
     last_opened_at: Option<String>,
     created_at: String,
     updated_at: String,
@@ -1560,6 +1697,7 @@ struct RecentNoteRow {
     last_opened_at: Option<String>,
     created_at: String,
     updated_at: String,
+    reviewed_at: Option<String>,
 }
 
 /// Computes a half-open UTC epoch window `[start, end)` padded by ±1 UTC day
@@ -1627,6 +1765,7 @@ struct NoteSearchRow {
     preview: String,
     last_opened_at: Option<String>,
     updated_at: String,
+    reviewed_at: Option<String>,
     highlighted_tags: String,
 }
 
@@ -1645,6 +1784,138 @@ impl NoteSearchRow {
             updated_at: self.updated_at,
             matched_tags: parse_highlighted_tags(&self.highlighted_tags),
             text_context_labels,
+            reviewed: self.reviewed_at.is_some(),
+        }
+    }
+}
+
+async fn load_note_capture_contexts_with<'e, E>(
+    executor: E,
+    note_id: &str,
+) -> CoreResult<Vec<CaptureContext>>
+where
+    E: sqlx::Executor<'e, Database = Sqlite>,
+{
+    sqlx::query_as::<_, CaptureContextRow>(
+        "SELECT
+            capture_contexts.id,
+            capture_contexts.note_id,
+            capture_contexts.context_type,
+            capture_contexts.text_context_id,
+            COALESCE(text_contexts.label, capture_contexts.text_value) AS text_value,
+            capture_contexts.url_value,
+            capture_contexts.url_label,
+            capture_contexts.url_title_status,
+            capture_contexts.url_title_error,
+            capture_contexts.url_title_fetched_at,
+            capture_contexts.source_path,
+            capture_contexts.managed_path,
+            capture_contexts.quote,
+            capture_contexts.created_at,
+            capture_contexts.updated_at
+         FROM capture_contexts
+         LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
+         WHERE note_id = ?
+         ORDER BY capture_contexts.created_at ASC, capture_contexts.id ASC",
+    )
+    .bind(note_id)
+    .fetch_all(executor)
+    .await?
+    .into_iter()
+    .map(CaptureContextRow::into_domain)
+    .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct NonTextContentSignature {
+    urls: Vec<(String, Option<String>)>,
+    images: Vec<String>,
+}
+
+fn canonical_or_raw_path(path: &str) -> String {
+    std::fs::canonicalize(path)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| path.to_string())
+}
+
+fn non_text_content_signature(contexts: &[CaptureContext]) -> NonTextContentSignature {
+    let mut urls = Vec::new();
+    let mut images = Vec::new();
+
+    for ctx in contexts {
+        match ctx.kind {
+            CaptureContextKind::Text => {}
+            CaptureContextKind::Url => {
+                let url = ctx.url_value.as_deref().unwrap_or("").trim().to_string();
+                let quote = ctx
+                    .quote
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|q| !q.is_empty())
+                    .map(str::to_string);
+                urls.push((url, quote));
+            }
+            CaptureContextKind::Image => {
+                let path = ctx
+                    .managed_path
+                    .as_deref()
+                    .or(ctx.source_path.as_deref())
+                    .map(canonical_or_raw_path)
+                    .unwrap_or_default();
+                images.push(path);
+            }
+        }
+    }
+
+    urls.sort();
+    images.sort();
+    NonTextContentSignature { urls, images }
+}
+
+fn domain_context_to_hash_input(ctx: &CaptureContext) -> Option<CaptureContextInput> {
+    match ctx.kind {
+        CaptureContextKind::Text => {
+            let text = ctx.text_value.as_deref()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Some(CaptureContextInput::Text {
+                text: text.to_string(),
+            })
+        }
+        CaptureContextKind::Url => {
+            let url = ctx.url_value.as_deref()?.trim();
+            if url.is_empty() {
+                return None;
+            }
+            Some(CaptureContextInput::Url {
+                url: url.to_string(),
+                display_label: ctx
+                    .display_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                quote: ctx
+                    .quote
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            })
+        }
+        CaptureContextKind::Image => {
+            if let Some(managed_path) = ctx.managed_path.as_ref() {
+                Some(CaptureContextInput::ImageManaged {
+                    managed_path: managed_path.clone(),
+                })
+            } else {
+                ctx.source_path
+                    .as_ref()
+                    .map(|source_path| CaptureContextInput::ImageFile {
+                        source_path: source_path.clone(),
+                    })
+            }
         }
     }
 }
@@ -2313,16 +2584,6 @@ fn compute_content_hash(body: &str, capture_contexts: &[CaptureContextInput]) ->
     format!("{:x}", hasher.finalize())
 }
 
-fn parse_analysis_status(value: &str) -> CoreResult<AnalysisStatus> {
-    match value {
-        "not_requested" => Ok(AnalysisStatus::NotRequested),
-        "requested" => Ok(AnalysisStatus::Requested),
-        other => Err(CoreError::Invalid(format!(
-            "unknown analysis status: {other}"
-        ))),
-    }
-}
-
 fn parse_context_kind(value: &str) -> CoreResult<CaptureContextKind> {
     match value {
         "text" => Ok(CaptureContextKind::Text),
@@ -2389,7 +2650,7 @@ mod tests {
                         quote: None,
                     },
                 ],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2397,7 +2658,8 @@ mod tests {
         let reopened = repo.get_note(&saved.id).await.unwrap().unwrap();
         assert_eq!(reopened.body, "A durable note");
         assert_eq!(reopened.capture_contexts.len(), 2);
-        assert_eq!(reopened.analysis_status.as_str(), "not_requested");
+        assert!(reopened.reviewed_at.is_none());
+        assert!(!reopened.is_reviewed());
     }
 
     #[tokio::test]
@@ -2412,7 +2674,7 @@ mod tests {
                     display_label: None,
                     quote: None,
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2452,7 +2714,7 @@ mod tests {
                 display_label: None,
                 quote: None,
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2482,7 +2744,7 @@ mod tests {
                     display_label: Some("Botany".into()),
                     quote: Some(" heliotropic plants ".into()),
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2518,7 +2780,7 @@ mod tests {
                 display_label: None,
                 quote: None,
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2533,7 +2795,7 @@ mod tests {
                     display_label: None,
                     quote: None,
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2566,7 +2828,7 @@ mod tests {
                 display_label: None,
                 quote: None,
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2603,7 +2865,7 @@ mod tests {
                 display_label: None,
                 quote: None,
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2636,7 +2898,7 @@ mod tests {
                 capture_contexts: vec![CaptureContextInput::ImageFile {
                     source_path: png_path,
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2655,7 +2917,7 @@ mod tests {
                 capture_contexts: vec![CaptureContextInput::ImageFile {
                     source_path: managed.clone(),
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2679,7 +2941,7 @@ mod tests {
                     mime_type: "image/png".into(),
                     file_name: Some("pasted-image.png".into()),
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2705,7 +2967,7 @@ mod tests {
                     display_label: None,
                     quote: None,
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2723,7 +2985,7 @@ mod tests {
                         quote: None,
                     },
                 ],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2762,7 +3024,7 @@ mod tests {
             capture_contexts: vec![CaptureContextInput::Text {
                 text: "Cryptography".into(),
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2772,7 +3034,7 @@ mod tests {
             capture_contexts: vec![CaptureContextInput::Text {
                 text: "cryptography".into(),
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2811,7 +3073,7 @@ mod tests {
             capture_contexts: vec![CaptureContextInput::Text {
                 text: "classical cipher".into(),
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2838,7 +3100,7 @@ mod tests {
                 capture_contexts: vec![CaptureContextInput::Text {
                     text: "seed".into(),
                 }],
-                request_analysis: false,
+                known_tags: None,
             })
             .await
             .unwrap();
@@ -2863,7 +3125,7 @@ mod tests {
                     text: "GPUI".into(),
                 },
             ],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2873,7 +3135,7 @@ mod tests {
             capture_contexts: vec![CaptureContextInput::Text {
                 text: "Rust".into(),
             }],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -2903,7 +3165,7 @@ mod tests {
                     text: (*tag).to_string(),
                 })
                 .collect(),
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -3162,7 +3424,7 @@ mod tests {
             note_id: Some("good".into()),
             body: "Edited body".into(),
             capture_contexts: vec![],
-            request_analysis: false,
+            known_tags: None,
         })
         .await
         .unwrap();
@@ -3300,6 +3562,584 @@ mod tests {
             .await
             .unwrap();
         pre_pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn migration_0009_backfills_only_notes_with_text_tags() {
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_root(temp.path());
+        paths.ensure_dirs().unwrap();
+
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&paths.db_path)
+            .create_if_missing(true)
+            .foreign_keys(true);
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+
+        // Bring the database up to migration 0008.
+        for migration in [
+            include_str!("../../migrations/0001_initial.sql"),
+            include_str!("../../migrations/0002_note_search_fts.sql"),
+            include_str!("../../migrations/0003_shared_text_contexts.sql"),
+            include_str!("../../migrations/0004_url_title_metadata.sql"),
+            include_str!("../../migrations/0005_url_title_jobs.sql"),
+            include_str!("../../migrations/0006_calendar_indexes.sql"),
+            include_str!("../../migrations/0007_note_memory_and_links.sql"),
+            include_str!("../../migrations/0008_capture_context_quote.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+        }
+
+        sqlx::query(
+            "INSERT INTO notes (id, body, content_hash, analysis_status, created_at, updated_at)
+             VALUES
+               ('tagged', 'Has a tag', 'h1', 'not_requested', '2026-04-01T08:00:00Z', '2026-04-01T10:00:00Z'),
+               ('url-only', 'Only a URL', 'h2', 'not_requested', '2026-04-02T08:00:00Z', '2026-04-02T10:00:00Z'),
+               ('plain', 'No contexts', 'h3', 'not_requested', '2026-04-03T08:00:00Z', '2026-04-03T10:00:00Z'),
+               ('both', 'Tag and URL', 'h4', 'not_requested', '2026-04-04T08:00:00Z', '2026-04-04T12:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO text_contexts (id, label, normalized_label, created_at, updated_at)
+             VALUES ('tc1', 'Rust', 'rust', '2026-04-01T08:00:00Z', '2026-04-01T08:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::query(
+            "INSERT INTO capture_contexts (id, note_id, context_type, text_context_id, url_value, created_at, updated_at)
+             VALUES
+               ('cc1', 'tagged', 'text', 'tc1', NULL, '2026-04-01T08:00:00Z', '2026-04-01T08:00:00Z'),
+               ('cc2', 'url-only', 'url', NULL, 'https://example.com', '2026-04-02T08:00:00Z', '2026-04-02T08:00:00Z'),
+               ('cc3', 'both', 'text', 'tc1', NULL, '2026-04-04T08:00:00Z', '2026-04-04T08:00:00Z'),
+               ('cc4', 'both', 'url', NULL, 'https://example.org', '2026-04-04T08:00:00Z', '2026-04-04T08:00:00Z')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        sqlx::raw_sql(include_str!("../../migrations/0009_note_review_status.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let rows: Vec<(String, Option<String>)> =
+            sqlx::query_as("SELECT id, reviewed_at FROM notes ORDER BY id ASC")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+
+        assert_eq!(
+            rows,
+            vec![
+                ("both".into(), Some("2026-04-04T12:00:00Z".into())),
+                ("plain".into(), None),
+                ("tagged".into(), Some("2026-04-01T10:00:00Z".into())),
+                ("url-only".into(), None),
+            ]
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn review_status_lifecycle_across_saves_and_content_edits() {
+        let repo =
+            test_repo_with_url_fetcher(vec![UrlTitleFetchResult::Resolved("Fetched Title".into())])
+                .await;
+        let (_img_dir, png_path) = fixture_png_path();
+
+        // 1. New note starts unreviewed even when created with tags.
+        let note = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("rev-1".into()),
+                body: "Initial body".into(),
+                capture_contexts: vec![CaptureContextInput::Text {
+                    text: "initial".into(),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert!(!note.is_reviewed());
+        assert!(note.reviewed_at.is_none());
+
+        // Mark reviewed.
+        let reviewed = repo.set_note_reviewed(&note.id, true).await.unwrap();
+        assert!(reviewed.is_reviewed());
+        let reviewed_ts = reviewed.reviewed_at.clone().unwrap();
+
+        // 2. Tag-only save keeps review status.
+        let tag_only = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Initial body".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Text {
+                        text: "initial".into(),
+                    },
+                    CaptureContextInput::Text {
+                        text: "extra".into(),
+                    },
+                ],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(tag_only.reviewed_at.as_deref(), Some(reviewed_ts.as_str()));
+
+        // 3. No-op save keeps review status.
+        let no_op = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Initial body".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Text {
+                        text: "initial".into(),
+                    },
+                    CaptureContextInput::Text {
+                        text: "extra".into(),
+                    },
+                ],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(no_op.reviewed_at.as_deref(), Some(reviewed_ts.as_str()));
+
+        // 4. Body edit resets to unreviewed.
+        let body_edited = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![CaptureContextInput::Text {
+                    text: "initial".into(),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert!(!body_edited.is_reviewed());
+
+        // 5. Adding a link resets to unreviewed.
+        repo.set_note_reviewed(&note.id, true).await.unwrap();
+        let with_url = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![CaptureContextInput::Url {
+                    url: "https://example.com/page".into(),
+                    display_label: None,
+                    quote: None,
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert!(!with_url.is_reviewed());
+
+        // 6. Background URL title resolution + re-saving with/without title is NOT a content change.
+        let reviewed_with_url = repo.set_note_reviewed(&note.id, true).await.unwrap();
+        repo.process_next_url_title_job().await.unwrap();
+        let after_title_job = repo.get_note(&note.id).await.unwrap().unwrap();
+        assert_eq!(after_title_job.reviewed_at, reviewed_with_url.reviewed_at);
+
+        let after_resave_with_title = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Url {
+                        url: "https://example.com/page".into(),
+                        display_label: Some("Fetched Title".into()),
+                        quote: None,
+                    },
+                    CaptureContextInput::Text {
+                        text: "added-after-title".into(),
+                    },
+                ],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            after_resave_with_title.reviewed_at,
+            reviewed_with_url.reviewed_at
+        );
+
+        // 7. Quote change resets to unreviewed.
+        let with_quote = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![CaptureContextInput::Url {
+                    url: "https://example.com/page".into(),
+                    display_label: Some("Fetched Title".into()),
+                    quote: Some("Important sentence.".into()),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert!(!with_quote.is_reviewed());
+
+        // 8. Image addition resets, keeping same managed image preserves reviewed, removing resets.
+        repo.set_note_reviewed(&note.id, true).await.unwrap();
+        let with_img = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Url {
+                        url: "https://example.com/page".into(),
+                        display_label: Some("Fetched Title".into()),
+                        quote: Some("Important sentence.".into()),
+                    },
+                    CaptureContextInput::ImageFile {
+                        source_path: png_path,
+                    },
+                ],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert!(!with_img.is_reviewed());
+        let managed = with_img
+            .capture_contexts
+            .iter()
+            .find(|c| c.is_image())
+            .and_then(|c| c.managed_path())
+            .unwrap()
+            .to_string();
+
+        let reviewed_with_img = repo.set_note_reviewed(&note.id, true).await.unwrap();
+        let tag_only_with_img = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Url {
+                        url: "https://example.com/page".into(),
+                        display_label: Some("Fetched Title".into()),
+                        quote: Some("Important sentence.".into()),
+                    },
+                    CaptureContextInput::ImageManaged {
+                        managed_path: managed,
+                    },
+                    CaptureContextInput::Text {
+                        text: "visual".into(),
+                    },
+                ],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(tag_only_with_img.reviewed_at, reviewed_with_img.reviewed_at);
+
+        let img_removed = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(note.id.clone()),
+                body: "Edited body".into(),
+                capture_contexts: vec![CaptureContextInput::Url {
+                    url: "https://example.com/page".into(),
+                    display_label: Some("Fetched Title".into()),
+                    quote: Some("Important sentence.".into()),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert!(!img_removed.is_reviewed());
+    }
+
+    #[tokio::test]
+    async fn set_note_reviewed_leaves_updated_at_and_last_opened_at_alone() {
+        let repo = test_repo().await;
+        let saved = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("ts-check".into()),
+                body: "Timestamp check".into(),
+                capture_contexts: vec![],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+
+        let fixed_updated = "2025-01-01T00:00:00Z";
+        let fixed_opened = "2025-01-02T00:00:00Z";
+        sqlx::query("UPDATE notes SET updated_at = ?, last_opened_at = ? WHERE id = ?")
+            .bind(fixed_updated)
+            .bind(fixed_opened)
+            .bind(&saved.id)
+            .execute(repo.pool())
+            .await
+            .unwrap();
+
+        let reviewed = repo.set_note_reviewed(&saved.id, true).await.unwrap();
+        assert!(reviewed.is_reviewed());
+        assert_eq!(reviewed.updated_at, fixed_updated);
+        assert_eq!(reviewed.last_opened_at.as_deref(), Some(fixed_opened));
+
+        let unreviewed = repo.set_note_reviewed(&saved.id, false).await.unwrap();
+        assert!(!unreviewed.is_reviewed());
+        assert_eq!(unreviewed.updated_at, fixed_updated);
+        assert_eq!(unreviewed.last_opened_at.as_deref(), Some(fixed_opened));
+
+        let missing = repo.set_note_reviewed("does-not-exist", true).await;
+        assert!(matches!(missing, Err(CoreError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn list_notes_by_review_orders_newest_first_with_total_and_paging() {
+        let repo = test_repo().await;
+        seed_note_at(&repo, "n1", "One", "2026-04-01T10:00:00Z", &[]).await;
+        seed_note_at(&repo, "n2", "Two", "2026-04-02T10:00:00Z", &["a"]).await;
+        seed_note_at(&repo, "n3", "Three", "2026-04-03T10:00:00Z", &[]).await;
+        seed_note_at(&repo, "n4", "Four", "2026-04-04T10:00:00Z", &["b"]).await;
+        seed_note_at(&repo, "n5", "Five", "2026-04-05T10:00:00Z", &[]).await;
+
+        repo.set_note_reviewed("n2", true).await.unwrap();
+        repo.set_note_reviewed("n4", true).await.unwrap();
+
+        let page1 = repo.list_notes_by_review(Some(false), 2, 0).await.unwrap();
+        assert_eq!(page1.total, 3);
+        let page1_ids: Vec<&str> = page1.notes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(page1_ids, vec!["n5", "n3"]);
+        assert!(page1.notes.iter().all(|n| !n.reviewed));
+
+        let page2 = repo.list_notes_by_review(Some(false), 2, 2).await.unwrap();
+        assert_eq!(page2.total, 3);
+        let page2_ids: Vec<&str> = page2.notes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(page2_ids, vec!["n1"]);
+
+        let reviewed = repo.list_notes_by_review(Some(true), 10, 0).await.unwrap();
+        assert_eq!(reviewed.total, 2);
+        let reviewed_ids: Vec<&str> = reviewed.notes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(reviewed_ids, vec!["n4", "n2"]);
+        assert!(reviewed.notes.iter().all(|n| n.reviewed));
+
+        let all = repo.list_notes_by_review(None, 3, 1).await.unwrap();
+        assert_eq!(all.total, 5);
+        let all_ids: Vec<&str> = all.notes.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(all_ids, vec!["n4", "n3", "n2"]);
+        assert_eq!(
+            all.notes.iter().map(|n| n.reviewed).collect::<Vec<_>>(),
+            vec![true, false, true]
+        );
+    }
+
+    #[tokio::test]
+    async fn assign_tags_adds_dedupes_validates_and_preserves_body_and_timestamps() {
+        let repo = test_repo().await;
+
+        // Pre-seed a canonical text_context "Cryptography" on another note.
+        repo.save_note(SaveNoteInput {
+            note_id: Some("other".into()),
+            body: "Other note".into(),
+            capture_contexts: vec![CaptureContextInput::Text {
+                text: "Cryptography".into(),
+            }],
+            known_tags: None,
+        })
+        .await
+        .unwrap();
+
+        let target = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("target".into()),
+                body: "Original body".into(),
+                capture_contexts: vec![CaptureContextInput::Text {
+                    text: "Rust".into(),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+
+        let fixed_updated = "2025-06-01T00:00:00Z";
+        let fixed_opened = "2025-06-02T00:00:00Z";
+        sqlx::query("UPDATE notes SET updated_at = ?, last_opened_at = ? WHERE id = ?")
+            .bind(fixed_updated)
+            .bind(fixed_opened)
+            .bind(&target.id)
+            .execute(repo.pool())
+            .await
+            .unwrap();
+
+        // Stale expected_updated_at fails with exact message and writes nothing.
+        let stale_err = repo
+            .assign_tags(
+                &target.id,
+                "1999-01-01T00:00:00Z",
+                &["new-tag".into()],
+                true,
+            )
+            .await
+            .unwrap_err();
+        match stale_err {
+            CoreError::Invalid(msg) => {
+                assert_eq!(msg, "note changed since it was read; read it again");
+            }
+            other => panic!("expected Invalid error, got {other:?}"),
+        }
+        let after_stale = repo.get_note(&target.id).await.unwrap().unwrap();
+        assert_eq!(after_stale.capture_contexts.len(), 1);
+        assert!(!after_stale.is_reviewed());
+
+        // Empty or hash-only labels are rejected.
+        for bad in ["", "   ", "#", "##  "] {
+            let err = repo
+                .assign_tags(&target.id, fixed_updated, &[bad.into()], false)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, CoreError::Invalid(_)));
+        }
+
+        // Missing note returns NotFound.
+        let missing = repo
+            .assign_tags("missing", fixed_updated, &["tag".into()], false)
+            .await
+            .unwrap_err();
+        assert!(matches!(missing, CoreError::NotFound(_)));
+
+        // Adds cleaned tags, dedupes case-insensitively against existing and input, reuses existing text_context.
+        let updated = repo
+            .assign_tags(
+                &target.id,
+                fixed_updated,
+                &[
+                    "  #rust ".into(),
+                    "#cryptography".into(),
+                    "GPUI".into(),
+                    "gpui".into(),
+                ],
+                true,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(updated.body, "Original body");
+        assert_eq!(updated.updated_at, fixed_updated);
+        assert_eq!(updated.last_opened_at.as_deref(), Some(fixed_opened));
+        assert!(updated.is_reviewed());
+
+        let labels: Vec<&str> = updated
+            .capture_contexts
+            .iter()
+            .filter_map(|c| c.text_value.as_deref())
+            .collect();
+        let mut sorted_labels = labels.clone();
+        sorted_labels.sort_unstable();
+        assert_eq!(sorted_labels, vec!["Cryptography", "GPUI", "Rust"]);
+
+        // Reused existing text_contexts row for "Cryptography" (no duplicate).
+        let tc_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM text_contexts WHERE normalized_label = 'cryptography'",
+        )
+        .fetch_one(repo.pool())
+        .await
+        .unwrap();
+        assert_eq!(tc_count, 1);
+
+        // content_hash matches what save_note produces for the same body + tags.
+        let reference = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("reference".into()),
+                body: "Original body".into(),
+                capture_contexts: labels
+                    .iter()
+                    .map(|label| CaptureContextInput::Text {
+                        text: (*label).to_string(),
+                    })
+                    .collect(),
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(updated.content_hash, reference.content_hash);
+
+        // FTS5 index was updated so the newly assigned tag is searchable.
+        let search_hits = repo.search_notes("gpui", 10).await.unwrap();
+        assert!(search_hits.iter().any(|h| h.id == target.id && h.reviewed));
+    }
+
+    #[tokio::test]
+    async fn save_note_known_tags_preserves_external_tags_and_removes_deleted_ones() {
+        let repo = test_repo().await;
+        let saved = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("merge-note".into()),
+                body: "Collaborative note".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Text {
+                        text: "alpha".into(),
+                    },
+                    CaptureContextInput::Text {
+                        text: "beta".into(),
+                    },
+                ],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+
+        // External agent adds "agent-tag" while the editor has the note open.
+        repo.assign_tags(&saved.id, &saved.updated_at, &["agent-tag".into()], true)
+            .await
+            .unwrap();
+
+        // Editor removes "alpha", keeps "beta", adds "gamma", and passes known_tags = ["alpha", "beta"].
+        let after_save = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(saved.id.clone()),
+                body: "Collaborative note".into(),
+                capture_contexts: vec![
+                    CaptureContextInput::Text {
+                        text: "beta".into(),
+                    },
+                    CaptureContextInput::Text {
+                        text: "gamma".into(),
+                    },
+                ],
+                known_tags: Some(vec!["alpha".into(), "beta".into()]),
+            })
+            .await
+            .unwrap();
+
+        let labels: Vec<&str> = after_save
+            .capture_contexts
+            .iter()
+            .filter_map(|c| c.text_value.as_deref())
+            .collect();
+        assert_eq!(labels, vec!["beta", "gamma", "agent-tag"]);
+        // Body didn't change, so review status set by the agent is preserved.
+        assert!(after_save.is_reviewed());
+
+        // Passing known_tags: None keeps full-replace behavior.
+        let replaced = repo
+            .save_note(SaveNoteInput {
+                note_id: Some(saved.id.clone()),
+                body: "Collaborative note".into(),
+                capture_contexts: vec![CaptureContextInput::Text {
+                    text: "only".into(),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        let replaced_labels: Vec<&str> = replaced
+            .capture_contexts
+            .iter()
+            .filter_map(|c| c.text_value.as_deref())
+            .collect();
+        assert_eq!(replaced_labels, vec!["only"]);
     }
 
     async fn test_repo() -> TestRepo {

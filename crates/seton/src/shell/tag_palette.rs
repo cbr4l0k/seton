@@ -7,6 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::input::Input;
+use seton_core::logic::contexts::is_url;
 
 use super::widgets::{check_box, kbd, meta};
 use super::{PaletteItem, SetonShell};
@@ -41,14 +42,12 @@ impl SetonShell {
                 div()
                     .px(px(12.0))
                     .py(px(18.0))
-                    .font_family(t.prose_font.clone())
-                    .italic()
                     .text_size(t.small_size)
                     .text_color(t.muted)
                     .child(if query_empty {
-                        "No tags yet — type one to begin."
+                        "No tags yet. Type to create one."
                     } else {
-                        "Nothing matches."
+                        "No matching tags"
                     }),
             );
         }
@@ -69,12 +68,12 @@ impl SetonShell {
             .border_color(t.hairline)
             .child(
                 meta(&t)
-                    .text_color(t.faint)
+                    .text_color(t.muted)
                     .child("↑↓ move · ↵ toggle · Esc done"),
             )
             .child(meta(&t).map(|el| match attached {
-                0 => el.text_color(t.faint).child("none on this note"),
-                n => el.text_color(t.accent).child(format!("{n} on this note")),
+                0 => el.text_color(t.muted).child("none on this note"),
+                n => el.text_color(t.fg).child(format!("{n} on this note")),
             }));
 
         let card = div()
@@ -87,7 +86,7 @@ impl SetonShell {
             .max_h(px(420.0))
             .bg(t.bg)
             .border_1()
-            .border_color(t.rule)
+            .border_color(t.hairline)
             .rounded(px(8.0))
             .shadow_lg()
             .overflow_hidden()
@@ -106,9 +105,8 @@ impl SetonShell {
                     .child(
                         div()
                             .flex_none()
-                            .font_family(t.prose_font.clone())
-                            .text_size(px(17.0))
-                            .text_color(t.accent)
+                            .text_size(px(16.0))
+                            .text_color(t.muted)
                             .child("#"),
                     )
                     .child(
@@ -164,11 +162,7 @@ fn palette_row(
         .cursor_pointer()
         .map(|el| {
             if is_cursor {
-                el.bg(if item.is_create {
-                    t.accent_soft
-                } else {
-                    t.hover
-                })
+                el.bg(t.accent_soft)
             } else {
                 el.hover(move |s| s.bg(hover))
             }
@@ -183,7 +177,7 @@ fn palette_row(
                 .items_center()
                 .justify_center()
                 .size(px(14.0))
-                .text_color(t.accent)
+                .text_color(t.fg)
                 .child("+"),
         )
         .child(
@@ -192,9 +186,13 @@ fn palette_row(
                 .min_w_0()
                 .truncate()
                 .text_color(t.fg)
-                .child(SharedString::from(format!("Create “{label}”"))),
+                .child(SharedString::from(if is_url(&label) {
+                    format!("Attach link {label}")
+                } else {
+                    format!("Create “{label}”")
+                })),
         )
-        .child(kbd(t, "↵").when(is_cursor, |k| k.text_color(t.accent)))
+        .child(kbd(t, "↵").when(is_cursor, |k| k.text_color(t.fg)))
     } else {
         row.child(check_box(t, item.attached))
             .child(
@@ -210,25 +208,23 @@ fn palette_row(
                             .min_w_0()
                             .truncate()
                             .text_color(if item.attached { t.fg } else { t.ink_soft })
-                            .child(div().text_color(t.accent).opacity(0.75).child("#"))
+                            .child(div().text_color(t.muted).child("#"))
                             .child(label),
                     )
                     .when(item.is_related && !item.attached, |el| {
                         el.child(
                             div()
                                 .flex_none()
-                                .font_family(t.prose_font.clone())
-                                .italic()
                                 .text_size(t.meta_size)
                                 .text_color(t.muted)
-                                .child("related"),
+                                .child("Related"),
                         )
                     }),
             )
             .when(item.use_count > 0, |el| {
                 el.child(
                     meta(t)
-                        .text_color(t.faint)
+                        .text_color(t.muted)
                         .child(item.use_count.to_string()),
                 )
             })

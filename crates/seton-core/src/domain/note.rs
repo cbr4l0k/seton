@@ -5,21 +5,6 @@ use chrono::NaiveDate;
 
 use crate::domain::capture_context::CaptureContext;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnalysisStatus {
-    NotRequested,
-    Requested,
-}
-
-impl AnalysisStatus {
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::NotRequested => "not_requested",
-            Self::Requested => "requested",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HighlightedText {
     pub text: String,
@@ -41,12 +26,17 @@ pub struct NoteDetail {
     pub id: String,
     pub body: String,
     pub content_hash: String,
-    pub analysis_status: AnalysisStatus,
-    pub analysis_requested_at: Option<String>,
+    pub reviewed_at: Option<String>,
     pub last_opened_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub capture_contexts: Vec<CaptureContext>,
+}
+
+impl NoteDetail {
+    pub fn is_reviewed(&self) -> bool {
+        self.reviewed_at.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,6 +47,13 @@ pub struct RecentNote {
     pub created_at: String,
     pub updated_at: String,
     pub text_context_labels: Vec<String>,
+    pub reviewed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewNotes {
+    pub notes: Vec<RecentNote>,
+    pub total: u32,
 }
 
 /// Sparse map of local calendar dates to the number of notes created on that day.
@@ -85,6 +82,7 @@ pub struct NoteSearchResult {
     pub updated_at: String,
     pub matched_tags: Vec<MatchedTag>,
     pub text_context_labels: Vec<String>,
+    pub reviewed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,4 +126,5 @@ pub struct WorkspaceBootstrap {
     pub known_text_contexts: Vec<KnownTextContext>,
     pub text_context_relationships: Vec<TextContextRelationship>,
     pub editable_text_contexts: Vec<EditableTextContext>,
+    pub unreviewed_count: u32,
 }

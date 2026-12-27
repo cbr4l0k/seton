@@ -1,5 +1,5 @@
 use crate::db::repository::SaveNoteInput;
-use crate::domain::capture_context::CaptureContextInput;
+use crate::domain::capture_context::{CaptureContextInput, CaptureContextKind};
 use crate::domain::note::NoteDetail;
 use crate::logic::contexts::{DraftCaptureContext, context_key};
 use crate::logic::resonance::extract_inline_tags;
@@ -33,7 +33,7 @@ pub struct DraftModel {
     pub body: String,
     pub contexts: Vec<DraftCaptureContext>,
     pub loaded_snapshot: Option<DraftSnapshot>,
-    pub request_analysis_after_save: bool,
+    pub reviewed: bool,
     /// When `true`, saving a note keeps its text tags attached for the next note.
     /// Defaults to `false` so contexts never silently carry over.
     pub sticky_contexts: bool,
@@ -61,6 +61,7 @@ impl DraftModel {
             .filter_map(DraftCaptureContext::from_domain)
             .collect();
         self.loaded_snapshot = Some(DraftSnapshot::from_draft(&self.body, &self.contexts));
+        self.reviewed = note.is_reviewed();
     }
 
     /// Starts a fresh empty note, clearing both body and contexts.
@@ -69,6 +70,7 @@ impl DraftModel {
         self.body.clear();
         self.contexts.clear();
         self.loaded_snapshot = None;
+        self.reviewed = false;
     }
 
     /// Clears all attached contexts and returns them (for undo support).
@@ -94,6 +96,7 @@ impl DraftModel {
             self.contexts.clear();
         }
         self.loaded_snapshot = None;
+        self.reviewed = false;
     }
 
     /// Applies post-save in-place behavior: keeps the note open and body text
@@ -107,6 +110,49 @@ impl DraftModel {
             .filter_map(DraftCaptureContext::from_domain)
             .collect();
         self.loaded_snapshot = Some(DraftSnapshot::from_draft(&self.body, &self.contexts));
+        self.reviewed = saved.is_reviewed();
+    }
+
+    /// The open note's tags or review status changed outside the editor. Adds tags the draft has not seen to BOTH
+    /// `contexts` and the loaded snapshot, and updates `reviewed`. Never touches the body, never re-adds a tag the
+    /// writer removed in this draft, and never makes a clean draft dirty or a dirty draft clean.
+    /// No-op returning false if note.id != editing_note_id. Returns whether anything changed.
+    pub fn sync_external(&mut self, note: &NoteDetail) -> bool {
+        if self.editing_note_id.as_deref() != Some(note.id.as_str()) {
+            return false;
+        }
+
+        let mut changed = false;
+        let next_reviewed = note.is_reviewed();
+        if self.reviewed != next_reviewed {
+            self.reviewed = next_reviewed;
+            changed = true;
+        }
+
+        let mut known_keys: std::collections::HashSet<String> =
+            self.contexts.iter().map(context_key).collect();
+        if let Some(snapshot) = &self.loaded_snapshot {
+            known_keys.extend(snapshot.context_keys.iter().cloned());
+        }
+
+        for ctx in &note.capture_contexts {
+            if !matches!(ctx.kind, CaptureContextKind::Text) {
+                continue;
+            }
+            let Some(draft_ctx) = DraftCaptureContext::from_domain(ctx) else {
+                continue;
+            };
+            let key = context_key(&draft_ctx);
+            if known_keys.insert(key.clone()) {
+                self.contexts.push(draft_ctx);
+                if let Some(snapshot) = &mut self.loaded_snapshot {
+                    snapshot.context_keys.push(key);
+                }
+                changed = true;
+            }
+        }
+
+        changed
     }
 
     /// Mirrors Seton's `attemptSave` decision tree:
@@ -167,11 +213,23 @@ impl DraftModel {
             }
         }
 
+        let known_tags = if self.editing_note_id.is_some() {
+            self.loaded_snapshot.as_ref().map(|snapshot| {
+                snapshot
+                    .context_keys
+                    .iter()
+                    .filter_map(|key| key.strip_prefix("text:").map(str::to_string))
+                    .collect()
+            })
+        } else {
+            None
+        };
+
         SaveDecision::Save(SaveNoteInput {
             note_id: self.editing_note_id.clone(),
             body: trimmed_body.to_string(),
             capture_contexts,
-            request_analysis: self.request_analysis_after_save,
+            known_tags,
         })
     }
 
@@ -247,7 +305,7 @@ mod tests {
                 label: "rust".into(),
             }],
             loaded_snapshot: None,
-            request_analysis_after_save: false,
+            reviewed: false,
             sticky_contexts: false,
         };
         draft.loaded_snapshot = Some(DraftSnapshot::from_draft(&draft.body, &draft.contexts));
@@ -269,7 +327,7 @@ mod tests {
                 label: "rust".into(),
             }],
             loaded_snapshot: None,
-            request_analysis_after_save: false,
+            reviewed: false,
             sticky_contexts: false,
         };
         draft.loaded_snapshot = Some(DraftSnapshot::from_draft(&draft.body, &draft.contexts));
@@ -290,15 +348,14 @@ mod tests {
             body: "Draft line\n".into(),
             contexts: vec![],
             loaded_snapshot: None,
-            request_analysis_after_save: false,
+            reviewed: false,
             sticky_contexts: false,
         };
         let saved = NoteDetail {
             id: "note-42".into(),
             body: "Draft line".into(),
             content_hash: "hash".into(),
-            analysis_status: crate::domain::note::AnalysisStatus::NotRequested,
-            analysis_requested_at: None,
+            reviewed_at: None,
             last_opened_at: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
@@ -308,5 +365,141 @@ mod tests {
         assert_eq!(draft.editing_note_id.as_deref(), Some("note-42"));
         assert_eq!(draft.body, "Draft line\n");
         assert!(!draft.is_dirty());
+        assert!(!draft.reviewed);
+    }
+
+    fn text_ctx(
+        id: &str,
+        note_id: &str,
+        label: &str,
+    ) -> crate::domain::capture_context::CaptureContext {
+        crate::domain::capture_context::CaptureContext {
+            id: id.into(),
+            note_id: note_id.into(),
+            kind: CaptureContextKind::Text,
+            text_context_id: Some(format!("tc-{label}")),
+            text_value: Some(label.into()),
+            url_value: None,
+            display_label: None,
+            quote: None,
+            url_title_status: None,
+            url_title_error: None,
+            url_title_fetched_at: None,
+            source_path: None,
+            managed_path: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+        }
+    }
+
+    fn note_with_tags(id: &str, body: &str, tags: &[&str], reviewed: bool) -> NoteDetail {
+        NoteDetail {
+            id: id.into(),
+            body: body.into(),
+            content_hash: "hash".into(),
+            reviewed_at: reviewed.then(|| "2026-01-02T00:00:00Z".into()),
+            last_opened_at: None,
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            capture_contexts: tags
+                .iter()
+                .enumerate()
+                .map(|(i, t)| text_ctx(&format!("c-{i}"), id, t))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn sync_external_with_clean_draft_adds_tags_and_stays_clean() {
+        let initial = note_with_tags("n1", "Hello", &["alpha"], false);
+        let mut draft = DraftModel::default();
+        draft.load_note(&initial);
+        assert!(!draft.reviewed);
+        assert!(!draft.is_dirty());
+
+        // Mismatched note id is a no-op.
+        let other = note_with_tags("n2", "Other", &["beta"], true);
+        assert!(!draft.sync_external(&other));
+        assert!(!draft.reviewed);
+        assert_eq!(draft.contexts.len(), 1);
+
+        // External agent adds "beta" and marks reviewed; body on `note` is ignored.
+        let external = note_with_tags("n1", "Different body on disk", &["alpha", "beta"], true);
+        assert!(draft.sync_external(&external));
+        assert!(draft.reviewed);
+        assert_eq!(draft.body, "Hello");
+        assert!(!draft.is_dirty());
+        let labels: Vec<&str> = draft
+            .contexts
+            .iter()
+            .filter_map(DraftCaptureContext::text_label)
+            .collect();
+        assert_eq!(labels, vec!["alpha", "beta"]);
+
+        // Calling again with same state reports no change.
+        assert!(!draft.sync_external(&external));
+
+        // Clearing resets reviewed to false.
+        draft.clear_all();
+        assert!(!draft.reviewed);
+    }
+
+    #[test]
+    fn sync_external_with_dirty_draft_keeps_it_dirty_and_respects_removed_tags() {
+        let initial = note_with_tags("n1", "Hello", &["alpha", "beta"], false);
+        let mut draft = DraftModel::default();
+        draft.load_note(&initial);
+
+        // Writer edits body and removes "alpha".
+        draft.body = "Hello edited".into();
+        draft.contexts.retain(|c| c.text_label() != Some("alpha"));
+        assert!(draft.is_dirty());
+
+        // External agent still has "alpha" and "beta", and adds "gamma" + marks reviewed.
+        let external = note_with_tags("n1", "Hello", &["alpha", "beta", "gamma"], true);
+        assert!(draft.sync_external(&external));
+        assert!(draft.reviewed);
+        assert_eq!(draft.body, "Hello edited");
+        assert!(draft.is_dirty());
+
+        // "alpha" must NOT be re-added; "gamma" IS added.
+        let labels: Vec<&str> = draft
+            .contexts
+            .iter()
+            .filter_map(DraftCaptureContext::text_label)
+            .collect();
+        assert_eq!(labels, vec!["beta", "gamma"]);
+
+        // Saving sends known_tags including alpha, beta, gamma so save_note removes alpha and keeps gamma.
+        match draft.decide_save() {
+            SaveDecision::Save(input) => {
+                assert_eq!(
+                    input.known_tags,
+                    Some(vec!["alpha".into(), "beta".into(), "gamma".into()])
+                );
+            }
+            other => panic!("expected Save, got {other:?}"),
+        }
+
+        // Dirty draft where writer added a tag locally stays dirty even if external also adds it.
+        let mut dirty_tag_draft = DraftModel::default();
+        dirty_tag_draft.load_note(&note_with_tags("n1", "Hello", &["alpha"], false));
+        dirty_tag_draft.contexts.push(DraftCaptureContext::Text {
+            label: "local".into(),
+        });
+        assert!(dirty_tag_draft.is_dirty());
+        let ext_same_tag = note_with_tags("n1", "Hello", &["alpha", "local"], false);
+        assert!(!dirty_tag_draft.sync_external(&ext_same_tag));
+        assert!(dirty_tag_draft.is_dirty());
+
+        // New draft sends known_tags: None.
+        let fresh = DraftModel {
+            body: "Brand new".into(),
+            ..Default::default()
+        };
+        match fresh.decide_save() {
+            SaveDecision::Save(input) => assert_eq!(input.known_tags, None),
+            other => panic!("expected Save, got {other:?}"),
+        }
     }
 }

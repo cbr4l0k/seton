@@ -7,10 +7,9 @@ use seton_core::logic::contexts::{
     unattached_prose_urls,
 };
 use seton_core::logic::draft::{DraftModel, SaveDecision};
-use seton_core::logic::memory::{NoteRelation, RecallGrade};
+use seton_core::logic::memory::RecallGrade;
 use seton_core::logic::resonance::{
     GhostTag, MAX_GHOST_TAGS, ResonantEcho, extract_inline_tags, infer_ghost_tags,
-    merge_semantic_ghost_tags,
 };
 use seton_core::logic::suggestions::{
     CommitTarget, GhostCompletion, Suggestion, build_grouped_suggestions, inline_ghost_completion,
@@ -31,7 +30,8 @@ pub enum DraftEvent {
     Deleted(String),
     Opened(NoteDetail),
     Cleared,
-    SynthesisSaved(NoteDetail),
+    /// The open note was marked reviewed or unreviewed.
+    ReviewChanged,
     ContextRemoved {
         label: String,
     },
@@ -64,16 +64,15 @@ pub struct Draft {
     ghost_tags: Vec<GhostTag>,
     /// Ghost tags explicitly dismissed for this draft so they stay quiet.
     dismissed_ghosts: Vec<String>,
-    /// Live-resurfaced past notes ("Echoes") from FTS5 + tag overlap (enriched by Jev when configured).
+    /// Live-resurfaced past notes ("Echoes") from FTS5 + tag overlap.
     echoes: Vec<ResonantEcho>,
     /// Revealed/graded recall results keyed by past note id (drives per-sentence ink opacity).
     revealed_recalls: HashMap<String, RecallGrade>,
-    /// Past note id currently being graded by Jev after a recall attempt.
+    /// Past note id currently being graded after a recall attempt.
     grading_recall_id: Option<String>,
     recall_task: Option<Task<()>>,
-    synthesis_task: Option<Task<()>>,
-    /// True while a background TypeSafe Jev semantic scoring pass is in flight.
-    jev_thinking: bool,
+    review_task: Option<Task<()>>,
+    sync_task: Option<Task<()>>,
     resonance_generation: u64,
     resonance_task: Option<Task<()>>,
     generation: u64,
@@ -108,8 +107,8 @@ impl Draft {
             revealed_recalls: HashMap::new(),
             grading_recall_id: None,
             recall_task: None,
-            synthesis_task: None,
-            jev_thinking: false,
+            review_task: None,
+            sync_task: None,
             resonance_generation: 0,
             resonance_task: None,
             generation: 0,
@@ -220,57 +219,6 @@ impl Draft {
         }));
     }
 
-    /// Saves a one-line reconciliation or cross-domain takeaway as a new note
-    /// linked to both the current note (if saved) and the compared past note.
-    pub fn save_synthesis(
-        &mut self,
-        body: String,
-        source_b_id: String,
-        relation: NoteRelation,
-        extra_tags: Vec<String>,
-        cx: &mut Context<Self>,
-    ) {
-        let trimmed = body.trim().to_string();
-        if trimmed.is_empty() {
-            return;
-        }
-        let mut tags: Vec<String> = self
-            .model
-            .contexts
-            .iter()
-            .filter_map(|c| c.text_label().map(str::to_string))
-            .collect();
-        for tag in extra_tags {
-            if !tags.iter().any(|t| t.eq_ignore_ascii_case(&tag)) {
-                tags.push(tag);
-            }
-        }
-        let source_a_id = self.model.editing_note_id.clone();
-        let core = CoreHandle::get(cx);
-
-        self.synthesis_task = Some(cx.spawn(async move |this, cx| {
-            let result = core
-                .save_synthesis_note(trimmed, source_a_id, source_b_id, relation, tags)
-                .await;
-            let _ = this.update(cx, |_draft, cx| match result {
-                Ok(saved) => {
-                    cx.emit(DraftEvent::SynthesisSaved(saved));
-                }
-                Err(err) => {
-                    cx.emit(DraftEvent::Error(err.to_string()));
-                }
-            });
-        }));
-    }
-
-    pub fn is_jev_thinking(&self) -> bool {
-        self.jev_thinking
-    }
-
-    pub fn is_jev_configured(&self, cx: &gpui::App) -> bool {
-        CoreHandle::get(cx).jev_configured()
-    }
-
     /// Inline `#tags` written directly in prose that aren't already in explicit
     /// attached contexts (shown as live prose-sourced pills in the Living Margin).
     pub fn inline_prose_tags(&self) -> Vec<String> {
@@ -288,8 +236,6 @@ impl Draft {
 
     /// Runs on-demand Ghost Tag inference and optional Echo retrieval
     /// immediately when requested by the user (`Alt+S` or the `Suggest` button).
-    /// Runs local matching + FTS5 immediately, then enriches with TypeSafe Jev
-    /// off the main thread when configured.
     pub fn request_suggestions(
         &mut self,
         known_contexts: Vec<KnownTextContext>,
@@ -316,11 +262,9 @@ impl Draft {
 
         if body.trim().is_empty() && all_tags.is_empty() {
             self.resonance_task = None;
-            let changed =
-                !self.ghost_tags.is_empty() || !self.echoes.is_empty() || self.jev_thinking;
+            let changed = !self.ghost_tags.is_empty() || !self.echoes.is_empty();
             self.ghost_tags.clear();
             self.echoes.clear();
-            self.jev_thinking = false;
             if changed {
                 cx.notify();
             }
@@ -330,31 +274,6 @@ impl Draft {
         let dismissed = self.dismissed_ghosts.clone();
         let prev_slots: Vec<String> = self.ghost_tags.iter().map(|g| g.label.clone()).collect();
         let core = CoreHandle::get(cx);
-
-        // Include attached link titles (e.g. pinned YouTube video / Zotero paper / webpage)
-        // in the text sent to Jev so even a short note gets rich semantic context.
-        let url_titles: Vec<String> = self
-            .model
-            .contexts
-            .iter()
-            .filter_map(|c| match c {
-                DraftCaptureContext::Url {
-                    display_label: Some(lbl),
-                    ..
-                } if !lbl.trim().is_empty() => Some(lbl.trim().to_string()),
-                _ => None,
-            })
-            .collect();
-        let jev_body = if url_titles.is_empty() {
-            body.clone()
-        } else {
-            format!("{body}\n\n[Attached sources: {}]", url_titles.join(" | "))
-        };
-        let jev_enabled = core.jev_configured() && jev_body.trim().len() >= 6;
-
-        // Show sensing indicator right away when Jev is enabled.
-        self.jev_thinking = jev_enabled;
-        cx.notify();
 
         self.resonance_task = Some(cx.spawn(async move |this, cx| {
             let ghosts = infer_ghost_tags(
@@ -366,83 +285,33 @@ impl Draft {
                 &prev_slots,
                 MAX_GHOST_TAGS,
             );
-
-            let raw_echoes = if include_echoes {
-                core.find_echoes(body.clone(), all_tags.clone(), editing_id.clone(), 5)
+            let echoes = if include_echoes {
+                let found = core
+                    .find_echoes(body, all_tags, editing_id, 5)
                     .await
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-
-            let local_echoes: Vec<ResonantEcho> = raw_echoes
-                .iter()
-                .filter(|e| {
-                    !e.shared_tags.is_empty()
-                        || e.matched_terms.len() >= 2
-                        || e.matched_terms.iter().any(|t| t.len() >= 6)
-                })
-                .take(3)
-                .cloned()
-                .collect();
-
-            if !jev_enabled {
-                let _ = this.update(cx, |draft, cx| {
-                    if draft.resonance_generation != gen_id {
-                        return;
-                    }
-                    draft.ghost_tags = ghosts;
-                    if include_echoes {
-                        draft.echoes = local_echoes;
-                    }
-                    draft.jev_thinking = false;
-                    cx.notify();
-                });
-                return;
-            }
-
-            let local_ghost_labels: Vec<String> = ghosts.iter().map(|g| g.label.clone()).collect();
-            let enrichment = core
-                .enrich_marginalia_with_jev(
-                    jev_body,
-                    all_tags,
-                    dismissed,
-                    editing_id,
-                    known_contexts,
-                    local_ghost_labels,
-                    raw_echoes,
-                    include_echoes,
+                    .unwrap_or_default();
+                Some(
+                    found
+                        .into_iter()
+                        .filter(|e| {
+                            !e.shared_tags.is_empty()
+                                || e.matched_terms.len() >= 2
+                                || e.matched_terms.iter().any(|t| t.len() >= 6)
+                        })
+                        .take(3)
+                        .collect::<Vec<_>>(),
                 )
-                .await;
+            } else {
+                None
+            };
 
             let _ = this.update(cx, |draft, cx| {
                 if draft.resonance_generation != gen_id {
                     return;
                 }
-                draft.jev_thinking = false;
-                match enrichment {
-                    Ok(result) => {
-                        let live_slots: Vec<String> =
-                            draft.ghost_tags.iter().map(|g| g.label.clone()).collect();
-                        let merged_ghosts = merge_semantic_ghost_tags(
-                            ghosts,
-                            result.semantic_ghosts,
-                            &result.evaluated_tags,
-                            &live_slots,
-                            MAX_GHOST_TAGS,
-                        );
-                        draft.ghost_tags = merged_ghosts;
-                        if include_echoes {
-                            draft.echoes = result.reranked_echoes;
-                        }
-                    }
-                    Err(err) => {
-                        log::warn!("Jev marginalia enrichment failed: {err}");
-                        draft.ghost_tags = ghosts;
-                        if include_echoes {
-                            draft.echoes = local_echoes;
-                        }
-                    }
+                draft.ghost_tags = ghosts;
+                if let Some(echoes) = echoes {
+                    draft.echoes = echoes;
                 }
                 cx.notify();
             });
@@ -533,15 +402,49 @@ impl Draft {
         self.saving
     }
 
-    pub fn request_analysis_after_save(&self) -> bool {
-        self.model.request_analysis_after_save
+    /// Whether the open note, as last saved, has been reviewed.
+    pub fn is_reviewed(&self) -> bool {
+        self.model.reviewed
     }
 
-    pub fn set_request_analysis_after_save(&mut self, value: bool, cx: &mut Context<Self>) {
-        if self.model.request_analysis_after_save != value {
-            self.model.request_analysis_after_save = value;
-            cx.notify();
-        }
+    pub fn set_reviewed(&mut self, reviewed: bool, cx: &mut Context<Self>) {
+        let Some(note_id) = self.model.editing_note_id.clone() else {
+            return;
+        };
+        let core = CoreHandle::get(cx);
+        self.review_task = Some(cx.spawn(async move |this, cx| {
+            let result = core.set_note_reviewed(note_id, reviewed).await;
+            let _ = this.update(cx, |draft, cx| {
+                match result {
+                    Ok(note) => {
+                        draft.model.sync_external(&note);
+                        cx.emit(DraftEvent::ReviewChanged);
+                    }
+                    Err(err) => cx.emit(DraftEvent::Error(err.to_string())),
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Picks up tags and review status an agent changed on the open note,
+    /// leaving whatever is being written alone.
+    pub fn sync_external(&mut self, cx: &mut Context<Self>) {
+        let Some(note_id) = self.model.editing_note_id.clone() else {
+            return;
+        };
+        let core = CoreHandle::get(cx);
+        self.sync_task = Some(cx.spawn(async move |this, cx| {
+            // A missing note was deleted elsewhere; keep the text on screen.
+            let Ok(note) = core.get_note(note_id).await else {
+                return;
+            };
+            let _ = this.update(cx, |draft, cx| {
+                if !draft.saving && draft.model.sync_external(&note) {
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     pub fn set_body(&mut self, body: impl Into<String>, cx: &mut Context<Self>) {
@@ -867,7 +770,6 @@ impl Draft {
         self.echoes.clear();
         self.revealed_recalls.clear();
         self.grading_recall_id = None;
-        self.jev_thinking = false;
         self.resonance_generation = self.resonance_generation.wrapping_add(1);
         self.resonance_task = None;
         self.generation = self.generation.wrapping_add(1);
@@ -982,9 +884,7 @@ impl Draft {
         };
 
         match decision {
-            SaveDecision::NoOp => {
-                !reset_after_save && !self.model.body.trim().is_empty()
-            }
+            SaveDecision::NoOp => !reset_after_save && !self.model.body.trim().is_empty(),
             SaveDecision::ClearEditor => {
                 self.model.clear_all();
                 self.context_input_draft.clear();
@@ -1182,9 +1082,13 @@ fn read_clipboard_url_linux() -> Option<String> {
     }
 
     let timeout = Duration::from_millis(300);
-    let raw = run_bounded("wl-paste", &["--no-newline", "--type", "text/plain"], timeout)
-        .or_else(|| run_bounded("wl-paste", &["--no-newline"], timeout))
-        .or_else(|| run_bounded("xclip", &["-o", "-selection", "clipboard"], timeout))?;
+    let raw = run_bounded(
+        "wl-paste",
+        &["--no-newline", "--type", "text/plain"],
+        timeout,
+    )
+    .or_else(|| run_bounded("wl-paste", &["--no-newline"], timeout))
+    .or_else(|| run_bounded("xclip", &["-o", "-selection", "clipboard"], timeout))?;
     normalize_url(&raw)
 }
 

@@ -38,6 +38,7 @@ pub fn upsert_history_item(history: &mut Vec<RecentNote>, saved: &NoteDetail, li
         created_at: saved.created_at.clone(),
         updated_at: saved.updated_at.clone(),
         text_context_labels,
+        reviewed: saved.is_reviewed(),
     };
 
     history.retain(|item| item.id != next.id);
@@ -66,5 +67,31 @@ mod tests {
         assert_eq!(formatted.len(), 10);
         assert_eq!(&formatted[2..3], ".");
         assert_eq!(&formatted[5..6], ".");
+    }
+
+    #[test]
+    fn upsert_history_item_propagates_reviewed_flag() {
+        let mut history = Vec::new();
+        let note = NoteDetail {
+            id: "n1".into(),
+            body: "Reviewed note".into(),
+            content_hash: "h".into(),
+            reviewed_at: Some("2026-03-20T12:00:00Z".into()),
+            last_opened_at: None,
+            created_at: "2026-03-20T12:00:00Z".into(),
+            updated_at: "2026-03-20T12:00:00Z".into(),
+            capture_contexts: vec![],
+        };
+        upsert_history_item(&mut history, &note, 10);
+        assert_eq!(history.len(), 1);
+        assert!(history[0].reviewed);
+
+        let unreviewed = NoteDetail {
+            reviewed_at: None,
+            ..note
+        };
+        upsert_history_item(&mut history, &unreviewed, 10);
+        assert_eq!(history.len(), 1);
+        assert!(!history[0].reviewed);
     }
 }

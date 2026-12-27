@@ -13,6 +13,7 @@ A fast, local-first desktop note-taking app built with Rust and [GPUI](https://w
 - **Rich contexts** — attach tags, URLs (with background title fetching), and images to any note.
 - **Markdown & math** — write in Markdown and toggle read mode (`Ctrl/⌘+E`) with syntax-highlighted code blocks and LaTeX math.
 - **Multiple views** — instant search, tag co-occurrence graph, calendar density grid, and Markdown export.
+- **Agents do the filing** — a local MCP server lets agents (Claude Code, Codex, T3 Code…) read your notes, tag them and mark them reviewed, so you can just write.
 - **Quick-capture overlay** — run `seton capture` (great on a global shortcut) to jot down a note from anywhere.
 
 ## Installation
@@ -122,6 +123,7 @@ chmod 644 "$HOME/.local/share/applications/seton.desktop"
 seton                  # Open or focus the main window
 seton capture          # Toggle the floating quick-capture overlay
 seton capture --close  # Force-close the capture overlay (even if UI is unresponsive)
+seton mcp              # Local MCP server for agents (started by them, not by hand)
 seton --help           # Show all CLI flags
 ```
 
@@ -133,7 +135,8 @@ seton --help           # Show all CLI flags
 | `Ctrl/⌘ + S` | Save note in place |
 | `Ctrl/⌘ + N` | New note |
 | `Ctrl/⌘ + K` | Search notes |
-| `Ctrl/⌘ + T` | Add tag or URL context |
+| `Ctrl/⌘ + T` | Add a tag or link |
+| `Ctrl/⌘ + M` | Show or hide the margin (links, images, related notes, tags) |
 | `Ctrl/⌘ + E` | Toggle Markdown read mode (`Enter` to edit) |
 | `Ctrl/⌘ + G` | Toggle concept graph |
 | `Ctrl/⌘ + D` | Toggle calendar |
@@ -142,6 +145,29 @@ seton --help           # Show all CLI flags
 ### Data Directory
 
 Seton stores its database and images in your OS data directory (`com.seton.thoughtinbox`). Override it with `SETON_DATA_DIR`.
+
+## Letting Agents Tag Your Notes
+
+New and edited notes are *unreviewed*. An agent can read them with their context, assign tags and mark them reviewed; the notes list has an **Unreviewed** filter so you can see what is left. You can still tag by hand with `#tag` in the text or `Ctrl/⌘ + T`.
+
+`seton mcp` is a local [MCP](https://modelcontextprotocol.io) server. The agent starts it itself and talks to it over stdin/stdout, so nothing listens on the network. It works whether or not Seton is open. Register it once:
+
+```bash
+claude mcp add --scope user seton -- seton mcp   # Claude Code
+codex mcp add seton -- seton mcp                 # Codex
+```
+
+In T3 Code, or any other app that runs local (stdio) MCP servers, add a server with the command `seton` and the argument `mcp`. Many apps take it as JSON:
+
+```json
+{ "mcpServers": { "seton": { "command": "seton", "args": ["mcp"] } } }
+```
+
+If the app can't find `seton`, use the full path shown in Settings → Agents.
+
+Then ask, for example: *"Tag my unreviewed Seton notes. Reuse existing tags where they fit."*
+
+Agents can only add tags and mark notes reviewed. They cannot create, edit or delete notes. The notes an agent reads are sent to that agent's model provider.
 
 ## Linking Highlights
 

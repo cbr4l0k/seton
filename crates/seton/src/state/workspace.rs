@@ -65,10 +65,8 @@ impl Workspace {
                 let saved = note.clone();
                 ws.on_note_saved(&saved, true, cx);
             }
-            DraftEvent::SynthesisSaved(note) => {
-                let saved = note.clone();
-                ws.on_note_saved(&saved, false, cx);
-                ws.show_toast("Saved linked note", cx);
+            DraftEvent::ReviewChanged => {
+                ws.library.update(cx, |lib, cx| lib.refresh(cx));
             }
             DraftEvent::Deleted(note_id) => {
                 let note_id = note_id.clone();
@@ -217,6 +215,11 @@ impl Workspace {
                 self.library.update(cx, |lib, cx| {
                     lib.apply_url_title_update(url, display_label, status, cx);
                 });
+            }
+            CoreEvent::ExternalChange => {
+                self.draft.update(cx, |draft, cx| draft.sync_external(cx));
+                self.library.update(cx, |lib, cx| lib.refresh(cx));
+                self.calendar.update(cx, |cal, cx| cal.refresh(cx));
             }
         }
     }

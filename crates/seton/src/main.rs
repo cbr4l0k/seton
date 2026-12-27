@@ -47,6 +47,15 @@ fn main() {
         std::process::exit(1);
     });
 
+    // Works beside a running app, so it takes no instance lock.
+    if matches!(command, Command::Mcp) {
+        if let Err(err) = seton_core::mcp::run_mcp_server(paths) {
+            eprintln!("seton mcp: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     if matches!(command, Command::CloseCapture) {
         match acquire_instance(&paths) {
             Ok(Acquired::Client(client)) => {
@@ -76,9 +85,11 @@ fn main() {
             }
             IpcRequest::capture(*toggle, prefill)
         }
-        Command::CloseCapture | Command::Help | Command::Version | Command::NativeHost => {
-            unreachable!()
-        }
+        Command::CloseCapture
+        | Command::Help
+        | Command::Version
+        | Command::NativeHost
+        | Command::Mcp => unreachable!(),
     };
 
     // Acquire primary ownership or forward to the running primary. If the

@@ -11,7 +11,7 @@ use gpui::{
 use seton_core::logic::graph::{ConceptGraphSnapshot, GraphFocus};
 
 use super::SetonShell;
-use super::widgets::{eyebrow, ghost_button, kbd, meta, pill, primary_button, shortcut};
+use super::widgets::{eyebrow, ghost_button, meta, pill, primary_button, tip};
 use crate::actions::ToggleGraph;
 use crate::theme::SetonTheme;
 
@@ -64,7 +64,7 @@ impl SetonShell {
                     .items_center()
                     .gap(px(12.0))
                     .children(rail_toggle)
-                    .child(meta(&t).text_color(t.ink_soft).child("Concept map"))
+                    .child(meta(&t).text_color(t.ink_soft).child("Map"))
                     .child(meta(&t).child(format!(
                         "{} tags · {} links",
                         snapshot.nodes.len(),
@@ -76,11 +76,9 @@ impl SetonShell {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.0))
-                                .child(meta(&t).child("· notes with"))
                                 .children(filter.iter().enumerate().map(|(ix, label)| {
                                     let label = label.clone();
                                     pill(&t, ("filter-chip", ix))
-                                        .h(px(22.0))
                                         .border_color(t.accent)
                                         .bg(t.accent_soft)
                                         .text_color(t.fg)
@@ -92,7 +90,7 @@ impl SetonShell {
                                             });
                                         }))
                                         .child(format!("#{}", filter[ix]))
-                                        .child(div().text_color(t.faint).child("×"))
+                                        .child(div().text_color(t.ink_soft).child("×"))
                                 }))
                                 .child(ghost_button(&t, "graph-clear-filter", "Clear").on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -103,8 +101,8 @@ impl SetonShell {
                     }),
             )
             .child(
-                ghost_button(&t, "graph-back", "Back to writing")
-                    .child(kbd(&t, shortcut("G")))
+                ghost_button(&t, "graph-back", "Back")
+                    .tooltip(tip("Back to the note", ToggleGraph, "Workspace"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.on_toggle_graph(&ToggleGraph, window, cx);
                     })),
@@ -163,8 +161,8 @@ impl SetonShell {
                 .child(eyebrow(t, "Link"))
                 .child(
                     div()
-                        .font_family(t.prose_font.clone())
-                        .text_size(px(20.0))
+                        .text_size(px(16.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(format!("#{left}  ↔  #{right}")),
                 )
                 .child(meta(t).child(match together {
@@ -214,8 +212,8 @@ impl SetonShell {
                 .child(eyebrow(t, "Tag"))
                 .child(
                     div()
-                        .font_family(t.prose_font.clone())
-                        .text_size(px(24.0))
+                        .text_size(px(18.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child(format!("#{label}")),
                 )
                 .child(meta(t).child(format!(
@@ -245,9 +243,7 @@ impl SetonShell {
                             .update(cx, |g, cx| g.toggle_filter_label(label, cx));
                     })),
                 )
-                .when(!links.is_empty(), |el| {
-                    el.child(eyebrow(t, "Often together with"))
-                })
+                .when(!links.is_empty(), |el| el.child(eyebrow(t, "Related tags")))
                 .children(links.into_iter().enumerate().map(
                     |(ix, (other_id, other_label, count))| {
                         let edge_left = id.clone();
@@ -277,7 +273,7 @@ impl SetonShell {
                                     .items_center()
                                     .gap(px(8.0))
                                     .min_w_0()
-                                    .child(div().text_color(t.accent).child("#"))
+                                    .child(div().text_color(t.muted).child("#"))
                                     .child(div().truncate().child(other_label.clone()))
                                     .child(meta(t).child(format!("×{count}"))),
                             )
@@ -286,9 +282,8 @@ impl SetonShell {
                                     .id(("link-add", ix))
                                     .px(px(6.0))
                                     .rounded(t.radius_sm)
-                                    .font_family(t.mono_font.clone())
                                     .text_size(t.meta_size)
-                                    .text_color(if in_filter { t.accent } else { t.muted })
+                                    .text_color(if in_filter { t.fg } else { t.muted })
                                     .hover(|s| s.bg(t.accent_soft))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
@@ -296,7 +291,7 @@ impl SetonShell {
                                         this.graph(cx)
                                             .update(cx, |g, cx| g.toggle_filter_label(label, cx));
                                     }))
-                                    .child(if in_filter { "in filter" } else { "+ filter" }),
+                                    .child(if in_filter { "Filtered" } else { "+ Filter" }),
                             )
                     },
                 ));
@@ -308,12 +303,6 @@ impl SetonShell {
                     .then(a.label.to_lowercase().cmp(&b.label.to_lowercase()))
             });
             body = body
-                .child(
-                    div()
-                        .text_size(t.small_size)
-                        .text_color(t.muted)
-                        .child("Pick a tag to see what it travels with. Add tags to the filter to narrow the notes in the rail."),
-                )
                 .child(eyebrow(t, "All tags"))
                 .children(all.into_iter().enumerate().map(|(ix, n)| {
                     let id = n.id.clone();
@@ -332,18 +321,22 @@ impl SetonShell {
                         .hover(move |s| s.bg(hover))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let id = id.clone();
-                            this.graph(cx).update(cx, |g, cx| g.focus_node(Some(id), cx));
+                            this.graph(cx)
+                                .update(cx, |g, cx| g.focus_node(Some(id), cx));
                         }))
                         .child(
                             div()
                                 .flex()
                                 .gap(px(6.0))
                                 .min_w_0()
-                                .child(div().text_color(t.accent).child("#"))
+                                .child(div().text_color(t.muted).child("#"))
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_color(if in_filter { t.accent } else { t.fg })
+                                        .text_color(t.fg)
+                                        .when(in_filter, |el| {
+                                            el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                        })
                                         .child(n.label.clone()),
                                 ),
                         )

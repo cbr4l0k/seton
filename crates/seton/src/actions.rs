@@ -11,7 +11,6 @@ actions!(
         EnterEditMode,
         DeleteNote,
         FocusSearch,
-        FocusEditor,
         FocusContextInput,
         ExportSelection,
         ToggleGraph,
@@ -35,7 +34,6 @@ actions!(
         PrevSuggestion,
         ComposerBackspace,
         ToggleStickyContexts,
-        ClearContexts,
         UndoContextRemoval,
         RailNext,
         RailPrev,
@@ -71,7 +69,7 @@ pub struct PromoteGhostTag {
 /// Default keybindings.
 ///
 /// Key contexts (outermost first): `Workspace` (root) → `Editor` / `Search` /
-/// `ContextInput` / `Settings` / `Calendar` wrappers → gpui-component's own `Input`.
+/// `TagPalette` / `Settings` / `Calendar` wrappers → gpui-component's own `Input`.
 ///
 /// Bindings that must beat gpui-component's `Input` bindings (Tab, Up/Down,
 /// Ctrl+Enter, Ctrl+V) are scoped as `"<Wrapper> > Input"` so they match at the
@@ -125,7 +123,12 @@ pub fn bind_default_keys(cx: &mut App) {
         bind("secondary-enter", SaveNote, Some("Workspace"), cx),
         bind("secondary-enter", SaveNote, Some("Workspace > Input"), cx),
         bind("secondary-s", SaveNoteInPlace, Some("Workspace"), cx),
-        bind("secondary-s", SaveNoteInPlace, Some("Workspace > Input"), cx),
+        bind(
+            "secondary-s",
+            SaveNoteInPlace,
+            Some("Workspace > Input"),
+            cx,
+        ),
         bind("enter", EnterEditMode, Some("Workspace"), cx),
         bind("secondary-n", NewNote, Some("Workspace"), cx),
         bind("secondary-k", FocusSearch, Some("Workspace"), cx),
@@ -172,7 +175,6 @@ pub fn bind_default_keys(cx: &mut App) {
         bind("escape", CloseOverlay, Some("Workspace"), cx),
         // Editor: paste an image from the clipboard if there is one, else text.
         bind("secondary-v", PasteImage, Some("Editor > Input"), cx),
-        bind("secondary-v", PasteImage, Some("ContextInput > Input"), cx),
         // Calendar month grid (focused while the calendar pane is open).
         bind("left", CalendarPrevDay, Some("Calendar"), cx),
         bind("right", CalendarNextDay, Some("Calendar"), cx),
@@ -187,23 +189,6 @@ pub fn bind_default_keys(cx: &mut App) {
         bind("down", RailNext, Some("Search > Input"), cx),
         bind("up", RailPrev, Some("Search > Input"), cx),
         bind("escape", SearchEscape, Some("Search > Input"), cx),
-        // Tag / URL composer.
-        bind("tab", AcceptSuggestion, Some("ContextInput > Input"), cx),
-        bind(
-            "shift-tab",
-            PrevSuggestion,
-            Some("ContextInput > Input"),
-            cx,
-        ),
-        bind("down", NextSuggestion, Some("ContextInput > Input"), cx),
-        bind("up", PrevSuggestion, Some("ContextInput > Input"), cx),
-        bind(
-            "backspace",
-            ComposerBackspace,
-            Some("ContextInput > Input"),
-            cx,
-        ),
-        bind("escape", FocusEditor, Some("ContextInput"), cx),
         // Floating quick-capture overlay bar.
         bind("secondary-enter", CaptureSave, Some("QuickCapture"), cx),
         bind(

@@ -17,6 +17,8 @@ pub async fn connect(paths: &AppPaths) -> CoreResult<SqlitePool> {
 
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
+        .max_lifetime(None)
+        .idle_timeout(None)
         .connect_with(options)
         .await?;
 
