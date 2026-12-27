@@ -1,6 +1,6 @@
 use std::ffi::OsString;
-use std::fmt;
 
+use clap::{Args, Parser, Subcommand};
 use seton_core::CapturePrefill;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -15,188 +15,166 @@ pub enum Command {
     NativeHost,
     /// Local MCP server over stdin/stdout, started by agents such as Claude Code.
     Mcp,
-    Help,
-    Version,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UsageError {
-    pub message: String,
+#[derive(Parser, Debug)]
+#[command(
+    name = "seton",
+    version,
+    about = "Open or focus the main Seton window when run with no subcommand"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<CliCommand>,
 }
 
-impl UsageError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
-    }
+#[derive(Subcommand, Debug)]
+enum CliCommand {
+    /// Summon the floating quick-capture overlay bar
+    Capture(CaptureArgs),
+
+    /// Local MCP server (stdio) that lets agents read and tag notes
+    Mcp,
+
+    /// Spawned by browsers for the Seton extension
+    #[command(hide = true)]
+    NativeHost {
+        /// Extra arguments appended by browsers (manifest path, extension origin, etc.)
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, num_args = 0..)]
+        _args: Vec<OsString>,
+    },
 }
 
-impl fmt::Display for UsageError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.message)
-    }
+#[derive(Args, Debug)]
+struct CaptureArgs {
+    /// Toggle the overlay (close if focused, otherwise open) [default when no prefill]
+    #[arg(long, overrides_with = "open")]
+    toggle: bool,
+
+    /// Always open/focus the overlay without toggling it closed
+    #[arg(long, alias = "no-toggle", overrides_with = "toggle")]
+    open: bool,
+
+    /// Force-close the capture overlay (and terminate Seton if its UI is hung)
+    #[arg(long)]
+    close: bool,
+
+    /// Pre-attach a text tag (repeatable)
+    #[arg(long = "tag", value_name = "TAG")]
+    tags: Vec<String>,
+
+    /// Pre-attach a URL context (repeatable)
+    #[arg(long = "url", value_name = "URL")]
+    urls: Vec<String>,
+
+    /// Pre-fill the note body
+    #[arg(long, value_name = "TEXT")]
+    text: Option<String>,
+
+    /// Enable sticky tags for this capture session
+    #[arg(long, overrides_with = "no_sticky")]
+    sticky: bool,
+
+    /// Disable sticky tags for this capture session
+    #[arg(long, overrides_with = "sticky")]
+    no_sticky: bool,
 }
 
-pub fn usage_text() -> &'static str {
-    "Usage:
-  seton
-  seton capture [OPTIONS]
-  seton mcp
-  seton --help | --version
+impl From<Cli> for Command {
+    fn from(cli: Cli) -> Self {
+        match cli.command {
+            None => Command::Main,
+            Some(CliCommand::Mcp) => Command::Mcp,
+            Some(CliCommand::NativeHost { .. }) => Command::NativeHost,
+            Some(CliCommand::Capture(args)) => {
+                if args.close {
+                    return Command::CloseCapture;
+                }
 
-Commands:
-  (default)       Open or focus the main Seton window
-  capture         Summon the floating quick-capture overlay bar
-  mcp             Local MCP server (stdio) that lets agents read and tag notes
+                let explicit_toggle = if args.toggle {
+                    Some(true)
+                } else if args.open {
+                    Some(false)
+                } else {
+                    None
+                };
 
-Capture options:
-  --toggle        Toggle the overlay (close if focused, otherwise open) [default when no prefill]
-  --open          Always open/focus the overlay without toggling it closed
-  --close         Force-close the capture overlay (and terminate Seton if its UI is hung)
-  --tag <TAG>     Pre-attach a text tag (repeatable)
-  --url <URL>     Pre-attach a URL context (repeatable)
-  --text <TEXT>   Pre-fill the note body
-  --sticky        Enable sticky tags for this capture session
-  --no-sticky     Disable sticky tags for this capture session
-  -h, --help      Show this help message"
-}
+                let sticky = if args.sticky {
+                    Some(true)
+                } else if args.no_sticky {
+                    Some(false)
+                } else {
+                    None
+                };
 
-pub fn version_text() -> String {
-    format!("seton {}", env!("CARGO_PKG_VERSION"))
-}
+                let prefill = CapturePrefill {
+                    tags: args.tags,
+                    urls: args.urls,
+                    text: args.text,
+                    sticky,
+                    ..Default::default()
+                };
 
-/// Parses CLI arguments (including `argv[0]`).
-pub fn parse_args<I>(args: I) -> Result<Command, UsageError>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let mut iter = args.into_iter();
-    let _bin = iter.next();
-
-    let Some(first) = iter.next() else {
-        return Ok(Command::Main);
-    };
-
-    let first_str = first
-        .to_str()
-        .ok_or_else(|| UsageError::new("invalid UTF-8 in argument"))?;
-
-    match first_str {
-        "-h" | "--help" | "help" => Ok(Command::Help),
-        "-V" | "--version" => Ok(Command::Version),
-        "capture" => parse_capture_args(iter),
-        "mcp" => match iter.next() {
-            None => Ok(Command::Mcp),
-            Some(arg) if arg == "-h" || arg == "--help" => Ok(Command::Help),
-            Some(arg) => Err(UsageError::new(format!(
-                "unknown option for `seton mcp`: {}",
-                arg.to_string_lossy()
-            ))),
-        },
-        // Browsers append their own arguments (manifest path, extension origin).
-        "native-host" => Ok(Command::NativeHost),
-        other => Err(UsageError::new(format!(
-            "unknown command or option: {other}"
-        ))),
-    }
-}
-
-fn parse_capture_args<I>(mut iter: I) -> Result<Command, UsageError>
-where
-    I: Iterator<Item = OsString>,
-{
-    let mut explicit_toggle: Option<bool> = None;
-    let mut prefill = CapturePrefill::default();
-
-    while let Some(arg) = iter.next() {
-        let s = arg
-            .to_str()
-            .ok_or_else(|| UsageError::new("invalid UTF-8 in argument"))?;
-
-        match s {
-            "-h" | "--help" => return Ok(Command::Help),
-            "--close" => return Ok(Command::CloseCapture),
-            "--toggle" => explicit_toggle = Some(true),
-            "--open" | "--no-toggle" => explicit_toggle = Some(false),
-            "--sticky" => prefill.sticky = Some(true),
-            "--no-sticky" => prefill.sticky = Some(false),
-            "--tag" => {
-                let value = next_value(&mut iter, "--tag")?;
-                prefill.tags.push(value);
-            }
-            "--url" => {
-                let value = next_value(&mut iter, "--url")?;
-                prefill.urls.push(value);
-            }
-            "--text" => {
-                let value = next_value(&mut iter, "--text")?;
-                prefill.text = Some(value);
-            }
-            other if other.starts_with("--tag=") => {
-                prefill.tags.push(other["--tag=".len()..].to_string());
-            }
-            other if other.starts_with("--url=") => {
-                prefill.urls.push(other["--url=".len()..].to_string());
-            }
-            other if other.starts_with("--text=") => {
-                prefill.text = Some(other["--text=".len()..].to_string());
-            }
-            other => {
-                return Err(UsageError::new(format!(
-                    "unknown option for `seton capture`: {other}"
-                )));
+                let toggle = explicit_toggle.unwrap_or_else(|| prefill.is_empty());
+                Command::Capture { toggle, prefill }
             }
         }
     }
-
-    let toggle = explicit_toggle.unwrap_or_else(|| prefill.is_empty());
-    Ok(Command::Capture { toggle, prefill })
 }
 
-fn next_value<I>(iter: &mut I, flag: &str) -> Result<String, UsageError>
-where
-    I: Iterator<Item = OsString>,
-{
-    let raw = iter
-        .next()
-        .ok_or_else(|| UsageError::new(format!("missing value for {flag}")))?;
-    raw.into_string()
-        .map_err(|_| UsageError::new(format!("invalid UTF-8 value for {flag}")))
+pub fn parse() -> Command {
+    Cli::parse().into()
 }
 
 #[cfg(test)]
 mod tests {
+    use clap::error::ErrorKind;
+
     use super::*;
 
-    fn parse(slice: &[&str]) -> Result<Command, UsageError> {
-        parse_args(slice.iter().map(OsString::from))
+    fn parse_from(slice: &[&str]) -> Result<Command, clap::Error> {
+        Cli::try_parse_from(slice).map(Command::from)
     }
 
     #[test]
     fn parses_main_help_and_version() {
-        assert_eq!(parse(&["seton"]).unwrap(), Command::Main);
-        assert_eq!(parse(&["seton", "--help"]).unwrap(), Command::Help);
-        assert_eq!(parse(&["seton", "-h"]).unwrap(), Command::Help);
+        assert_eq!(parse_from(&["seton"]).unwrap(), Command::Main);
         assert_eq!(
-            parse(&["seton", "capture", "--help"]).unwrap(),
-            Command::Help
+            parse_from(&["seton", "--help"]).unwrap_err().kind(),
+            ErrorKind::DisplayHelp
         );
-        assert_eq!(parse(&["seton", "--version"]).unwrap(), Command::Version);
-        assert_eq!(parse(&["seton", "-V"]).unwrap(), Command::Version);
         assert_eq!(
-            parse(&["seton", "native-host", "/manifest.json", "seton@x"]).unwrap(),
+            parse_from(&["seton", "-h"]).unwrap_err().kind(),
+            ErrorKind::DisplayHelp
+        );
+        assert_eq!(
+            parse_from(&["seton", "capture", "--help"]).unwrap_err().kind(),
+            ErrorKind::DisplayHelp
+        );
+        assert_eq!(
+            parse_from(&["seton", "--version"]).unwrap_err().kind(),
+            ErrorKind::DisplayVersion
+        );
+        assert_eq!(
+            parse_from(&["seton", "-V"]).unwrap_err().kind(),
+            ErrorKind::DisplayVersion
+        );
+        assert_eq!(
+            parse_from(&["seton", "native-host", "/manifest.json", "seton@x"]).unwrap(),
             Command::NativeHost
         );
-        assert_eq!(parse(&["seton", "mcp"]).unwrap(), Command::Mcp);
-        assert_eq!(parse(&["seton", "mcp", "--help"]).unwrap(), Command::Help);
-        assert!(parse(&["seton", "mcp", "--port"]).is_err());
+        assert_eq!(parse_from(&["seton", "mcp"]).unwrap(), Command::Mcp);
+        assert_eq!(
+            parse_from(&["seton", "mcp", "--help"]).unwrap_err().kind(),
+            ErrorKind::DisplayHelp
+        );
+        assert!(parse_from(&["seton", "mcp", "--port"]).is_err());
     }
 
     #[test]
     fn parses_capture_defaults_and_flags() {
         assert_eq!(
-            parse(&["seton", "capture"]).unwrap(),
+            parse_from(&["seton", "capture"]).unwrap(),
             Command::Capture {
                 toggle: true,
                 prefill: CapturePrefill::default(),
@@ -204,7 +182,7 @@ mod tests {
         );
 
         assert_eq!(
-            parse(&["seton", "capture", "--open"]).unwrap(),
+            parse_from(&["seton", "capture", "--open"]).unwrap(),
             Command::Capture {
                 toggle: false,
                 prefill: CapturePrefill::default(),
@@ -212,12 +190,20 @@ mod tests {
         );
 
         assert_eq!(
-            parse(&["seton", "capture", "--close"]).unwrap(),
+            parse_from(&["seton", "capture", "--no-toggle"]).unwrap(),
+            Command::Capture {
+                toggle: false,
+                prefill: CapturePrefill::default(),
+            }
+        );
+
+        assert_eq!(
+            parse_from(&["seton", "capture", "--close"]).unwrap(),
             Command::CloseCapture
         );
 
         assert_eq!(
-            parse(&[
+            parse_from(&[
                 "seton",
                 "capture",
                 "--tag",
@@ -244,7 +230,7 @@ mod tests {
 
         // Explicit --toggle wins even when prefill is provided.
         assert_eq!(
-            parse(&["seton", "capture", "--toggle", "--tag", "work"]).unwrap(),
+            parse_from(&["seton", "capture", "--toggle", "--tag", "work"]).unwrap(),
             Command::Capture {
                 toggle: true,
                 prefill: CapturePrefill {
@@ -257,10 +243,10 @@ mod tests {
 
     #[test]
     fn rejects_unknown_flags_and_missing_values() {
-        assert!(parse(&["seton", "--bogus"]).is_err());
-        assert!(parse(&["seton", "capture", "--bogus"]).is_err());
-        assert!(parse(&["seton", "capture", "--tag"]).is_err());
-        assert!(parse(&["seton", "capture", "--url"]).is_err());
-        assert!(parse(&["seton", "capture", "--text"]).is_err());
+        assert!(parse_from(&["seton", "--bogus"]).is_err());
+        assert!(parse_from(&["seton", "capture", "--bogus"]).is_err());
+        assert!(parse_from(&["seton", "capture", "--tag"]).is_err());
+        assert!(parse_from(&["seton", "capture", "--url"]).is_err());
+        assert!(parse_from(&["seton", "capture", "--text"]).is_err());
     }
 }

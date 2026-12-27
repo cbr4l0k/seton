@@ -15,32 +15,19 @@ use seton_core::{
 use crate::actions::bind_default_keys;
 use crate::app::AppState;
 use crate::bridge::{CoreHandle, spawn_core_event_pump, spawn_ipc_pump};
-use crate::cli::{Command, parse_args, usage_text, version_text};
+use crate::cli::Command;
 use crate::state::workspace::Workspace;
 
 fn main() {
-    let command = match parse_args(std::env::args_os()) {
-        Ok(Command::Help) => {
-            println!("{}", usage_text());
-            return;
+    let command = crate::cli::parse();
+
+    if matches!(command, Command::NativeHost) {
+        if let Err(err) = seton_core::live_source::run_native_host() {
+            eprintln!("seton native host: {err}");
+            std::process::exit(1);
         }
-        Ok(Command::Version) => {
-            println!("{}", version_text());
-            return;
-        }
-        Ok(Command::NativeHost) => {
-            if let Err(err) = seton_core::live_source::run_native_host() {
-                eprintln!("seton native host: {err}");
-                std::process::exit(1);
-            }
-            return;
-        }
-        Ok(cmd) => cmd,
-        Err(err) => {
-            eprintln!("error: {err}\n\n{}", usage_text());
-            std::process::exit(2);
-        }
-    };
+        return;
+    }
 
     let paths = AppPaths::resolve_default().unwrap_or_else(|err| {
         eprintln!("failed to resolve Seton vault path: {err}");
@@ -85,11 +72,7 @@ fn main() {
             }
             IpcRequest::capture(*toggle, prefill)
         }
-        Command::CloseCapture
-        | Command::Help
-        | Command::Version
-        | Command::NativeHost
-        | Command::Mcp => unreachable!(),
+        Command::CloseCapture | Command::NativeHost | Command::Mcp => unreachable!(),
     };
 
     // Acquire primary ownership or forward to the running primary. If the
