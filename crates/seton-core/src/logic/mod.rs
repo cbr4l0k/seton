@@ -4,6 +4,8 @@ pub mod draft;
 pub mod format;
 pub mod graph;
 pub mod highlight;
+pub mod live;
+pub mod markup;
 pub mod math;
 pub mod memory;
 pub mod rail;

@@ -22,7 +22,7 @@ use gpui::{
     Pixels, Render, ScrollHandle, SharedString, Size, Stateful, StatefulInteractiveElement, Styled,
     StyledImage, Subscription, Window, div, img, px, relative, size,
 };
-use gpui_component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_component::input::{Input, InputEvent, InputState, TextareaState};
 use seton_core::logic::contexts::{DraftCaptureContext, DraftImage};
 use seton_core::logic::resonance::{GhostReason, GhostTag};
 use seton_core::logic::suggestions::{CommitTarget, GhostCompletion, Suggestion, SuggestionKind};
@@ -33,6 +33,8 @@ use crate::actions::{
     CaptureSave, CaptureToggleSticky, ComposerBackspace, FocusContextInput, NextSuggestion,
     PasteImage, PrevSuggestion, PromoteGhostTag, SuggestMarginalia,
 };
+use crate::shell::formatting::with_formatting;
+use crate::shell::live::{LiveEditor, live_editor};
 use crate::shell::widgets::{
     ChipAction, ChipLook, PopoverOptions, above, alt_key, chip_body, chip_button, context_chip,
     ghost_tag_pill, jev_status, kbd, meta, mod_key, quote_block, semantic_cue, shortcut,
@@ -60,6 +62,7 @@ pub struct CaptureView {
     workspace: Entity<Workspace>,
     capture: Entity<QuickCapture>,
     body_input: Entity<TextareaState>,
+    body: Entity<LiveEditor>,
     context_input: Entity<InputState>,
     focus_handle: FocusHandle,
     needs_initial_focus: bool,
@@ -93,6 +96,15 @@ impl CaptureView {
             }
             state
         });
+        let body = live_editor(
+            &body_input,
+            px(17.0),
+            relative(1.55),
+            |t| t.raised,
+            px(32.0),
+            window,
+            cx,
+        );
         let context_input = cx.new(|cx| InputState::new(window, cx).placeholder("Tag or link…"));
 
         let mut subscriptions = Vec::new();
@@ -197,6 +209,7 @@ impl CaptureView {
             workspace,
             capture,
             body_input,
+            body,
             context_input,
             focus_handle: cx.focus_handle(),
             needs_initial_focus: true,
@@ -290,7 +303,7 @@ impl CaptureView {
 
     /// Required key-context wrapper for the body input (`CaptureBody`).
     fn body_slot(&self) -> Div {
-        div().key_context("CaptureBody")
+        with_formatting(div().key_context("CaptureBody"), &self.body)
     }
 
     /// Required key-context wrapper for the tag/URL composer (`CaptureContextInput`).
@@ -389,6 +402,13 @@ impl CaptureView {
     }
 
     fn on_save(&mut self, _: &CaptureSave, window: &mut Window, cx: &mut Context<Self>) {
+        // The change event of a last tidy-up would arrive after the save.
+        self.body.update(cx, |e, cx| e.finish(window, cx));
+        let body = self.body_input.read(cx).value().to_string();
+        let draft = self.capture.read(cx).draft().clone();
+        if draft.read(cx).body() != body {
+            draft.update(cx, |d, cx| d.set_body(body, cx));
+        }
         if !self.context_input.read(cx).value().trim().is_empty() {
             self.commit_context_input(false, window, cx);
         }
@@ -1626,18 +1646,10 @@ impl Render for CaptureView {
                     .absolute()
                     .top(px(16.0))
                     .bottom(px(8.0))
-                    .left(px(20.0))
+                    .left_0()
                     .right(px(18.0))
                     .font_family(t.prose_font.clone())
-                    .child(
-                        Textarea::new(&self.body_input)
-                            .appearance(false)
-                            .h_full()
-                            .text_size(px(17.0))
-                            .line_height(relative(1.55))
-                            .text_color(t.fg)
-                            .p_0(),
-                    ),
+                    .child(self.body.clone()),
             );
 
         let composer = self.composer_open.then(|| {

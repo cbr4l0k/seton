@@ -7,12 +7,16 @@
 //! All state lives in `crate::state`; this module only renders it and routes
 //! input/actions into the `Workspace` entities.
 
+mod blocks;
 mod calendar;
 pub mod capture;
 mod editor;
+mod formatting;
 mod graph;
+pub(crate) mod live;
+#[cfg(test)]
+mod live_tests;
 mod map;
-mod preview;
 mod settings;
 mod sidebar;
 mod tag_palette;
@@ -40,8 +44,8 @@ use crate::actions::{
     EnterEditMode, ExportSelection, FocusContextInput, FocusEditor, FocusSearch, NewNote,
     NextSuggestion, OpenRailSlot, PasteImage, PrevSuggestion, PromoteGhostTag, RailNext, RailPrev,
     RefreshAllUrlTitles, RefreshFailedUrlTitles, SaveNote, SaveNoteInPlace, SearchEscape,
-    SuggestMarginalia, ToggleCalendar, ToggleGraph, ToggleMargin, TogglePreview, ToggleSettings,
-    ToggleSidebar, ToggleStickyContexts, UndoContextRemoval,
+    SuggestMarginalia, ToggleCalendar, ToggleGraph, ToggleMargin, ToggleSettings, ToggleSidebar,
+    ToggleStickyContexts, UndoContextRemoval,
 };
 use crate::state::draft::DraftEvent;
 use crate::state::workspace::{ActivePane, Workspace};
@@ -84,6 +88,7 @@ pub(super) struct PaletteItem {
 pub struct SetonShell {
     workspace: Entity<Workspace>,
     editor_input: Entity<TextareaState>,
+    editor: Entity<live::LiveEditor>,
     context_input: Entity<InputState>,
     search_input: Entity<InputState>,
     rename_input: Entity<InputState>,
@@ -118,8 +123,6 @@ pub struct SetonShell {
     pub(super) active_recall_id: Option<String>,
     /// Past note currently open in the side-by-side Compare card (Conflict or Connection).
     pub(super) comparing_echo: Option<ResonantEcho>,
-    /// Read mode: render the body as Markdown instead of editing it.
-    preview: bool,
     /// Text-context id currently being renamed in the settings drawer.
     renaming: Option<String>,
     /// Note id armed for deletion (second click confirms).
@@ -129,8 +132,6 @@ pub struct SetonShell {
     just_saved_task: Option<Task<()>>,
     /// Decoded clipboard images keyed by their byte buffer address.
     pasted_images: HashMap<usize, Arc<Image>>,
-    /// Rendered display equations keyed by (TeX, ink colour).
-    math_cache: HashMap<(String, u32), Result<Arc<Image>, String>>,
     /// Pan/zoom and node positions of the concept map.
     map: map::MapView,
     /// Scroll position of the notes rail, driven by the keyboard cursor.
@@ -158,6 +159,16 @@ impl SetonShell {
                 .soft_wrap(true)
                 .placeholder("Start writing…")
         });
+        let prose_size = SetonTheme::get(cx).prose_size;
+        let editor = live::live_editor(
+            &editor_input,
+            prose_size,
+            gpui::relative(1.7),
+            |t| t.bg,
+            px(32.0),
+            window,
+            cx,
+        );
         let context_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag or paste a link"));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search notes"));
@@ -213,10 +224,10 @@ impl SetonShell {
                     this.context_input
                         .update(cx, |input, cx| input.set_value("", window, cx));
                     this.focus_editor(window, cx);
-                    // Saved notes open for reading (rendered Markdown and
-                    // math); double-click or Ctrl+E switches to editing.
+                    // Saved notes open without a caret, fully rendered; a
+                    // click or Enter starts writing.
                     if !detail.body.trim().is_empty() {
-                        this.set_preview(true, window, cx);
+                        window.focus(&this.focus_handle, cx);
                     }
                 }
                 DraftEvent::Saved { reset_editor, .. } => {
@@ -382,6 +393,7 @@ impl SetonShell {
         let shell = Self {
             workspace,
             editor_input,
+            editor,
             context_input,
             search_input,
             rename_input,
@@ -406,13 +418,11 @@ impl SetonShell {
             peeked_echo: None,
             active_recall_id: None,
             comparing_echo: None,
-            preview: false,
             renaming: None,
             pending_delete: None,
             just_saved: false,
             just_saved_task: None,
             pasted_images: HashMap::new(),
-            math_cache: HashMap::new(),
             map: map::MapView::default(),
             rail_scroll: ScrollHandle::new(),
             margin_scroll: ScrollHandle::new(),
@@ -451,7 +461,6 @@ impl SetonShell {
 
     fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = false;
-        self.preview = false;
         self.renaming = None;
         self.workspace
             .update(cx, |ws, cx| ws.set_active_pane(ActivePane::Editor, cx));
@@ -478,20 +487,6 @@ impl SetonShell {
             main -= f32::from(t.sidebar_width) + 1.0;
         }
         main >= MARGIN_MIN_MAIN_WIDTH
-    }
-
-    /// Width of the writing column's text, matching the editor layout:
-    /// min(prose area, measure) minus the 32px side padding.
-    fn prose_text_width(&self, t: &SetonTheme, window: &Window) -> f32 {
-        let pads = gpui_component::window_paddings(window);
-        let mut main = f32::from(window.viewport_size().width - pads.left - pads.right);
-        if !Self::is_narrow(window) && self.sidebar_open {
-            main -= f32::from(t.sidebar_width) + 1.0;
-        }
-        if self.margin_docked(t, window) {
-            main -= MARGIN_WIDTH + 1.0;
-        }
-        (main.min(f32::from(t.measure)) - 64.0).max(120.0)
     }
 
     pub(super) fn request_draft_suggestions(&self, cx: &mut Context<Self>) {
@@ -692,27 +687,6 @@ impl SetonShell {
                 }))
                 .into_any_element(),
         )
-    }
-
-    fn set_preview(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.preview = on;
-        if on {
-            window.focus(&self.focus_handle, cx);
-        } else {
-            self.editor_input.update(cx, |i, cx| i.focus(window, cx));
-        }
-        cx.notify();
-    }
-
-    fn on_toggle_preview(
-        &mut self,
-        _: &TogglePreview,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.workspace
-            .update(cx, |ws, cx| ws.set_active_pane(ActivePane::Editor, cx));
-        self.set_preview(!self.preview, window, cx);
     }
 
     fn open_note(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -999,12 +973,23 @@ impl SetonShell {
         self.pasted_images.retain(|k, _| live.contains(k));
     }
 
+    /// Settles half-typed formatting and hands the text to the draft now: the
+    /// editor's own change event would arrive after the save.
+    fn finish_editing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.update(cx, |e, cx| e.finish(window, cx));
+        let body = self.editor_input.read(cx).value().to_string();
+        if self.draft(cx).read(cx).body() != body {
+            self.draft(cx).update(cx, |d, cx| d.set_body(body, cx));
+        }
+    }
+
     // ── action handlers ─────────────────────────────────────────────────
 
     fn on_save(&mut self, _: &SaveNote, window: &mut Window, cx: &mut Context<Self>) {
         if !self.context_input.read(cx).value().trim().is_empty() {
             self.commit_composer(false, window, cx);
         }
+        self.finish_editing(window, cx);
         self.draft(cx).update(cx, |d, cx| d.save(cx));
     }
 
@@ -1017,6 +1002,7 @@ impl SetonShell {
         if !self.context_input.read(cx).value().trim().is_empty() {
             self.commit_composer(false, window, cx);
         }
+        self.finish_editing(window, cx);
         let already_clean = self.draft(cx).update(cx, |d, cx| d.save_in_place(cx));
         if already_clean {
             self.flash_saved(cx);
@@ -1029,8 +1015,7 @@ impl SetonShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.preview
-            || self.workspace.read(cx).active_pane != ActivePane::Editor
+        if self.workspace.read(cx).active_pane != ActivePane::Editor
             || self.settings_open
             || self.tag_palette_open
             || self.comparing_echo.is_some()
@@ -1042,7 +1027,7 @@ impl SetonShell {
             cx.propagate();
             return;
         }
-        self.set_preview(false, window, cx);
+        self.focus_editor(window, cx);
     }
 
     fn on_new(&mut self, _: &NewNote, window: &mut Window, cx: &mut Context<Self>) {
@@ -1132,11 +1117,7 @@ impl SetonShell {
             self.tag_palette_cursor = 0;
             self.tag_palette_input
                 .update(cx, |i, cx| i.set_value("", window, cx));
-            if self.preview {
-                window.focus(&self.focus_handle, cx);
-            } else {
-                self.editor_input.update(cx, |i, cx| i.focus(window, cx));
-            }
+            self.editor_input.update(cx, |i, cx| i.focus(window, cx));
             cx.notify();
         }
     }
@@ -1465,9 +1446,8 @@ impl SetonShell {
         }
         // Hiding the rail must not strand keyboard focus in the search field.
         if !self.rail_visible(window) {
-            let writing = !self.preview
-                && !self.settings_open
-                && self.workspace.read(cx).active_pane == ActivePane::Editor;
+            let writing =
+                !self.settings_open && self.workspace.read(cx).active_pane == ActivePane::Editor;
             if writing {
                 self.editor_input.update(cx, |i, cx| i.focus(window, cx));
             } else {
@@ -1496,8 +1476,6 @@ impl SetonShell {
             cx.notify();
         } else if self.settings_open {
             self.close_settings(window, cx);
-        } else if self.preview {
-            self.set_preview(false, window, cx);
         } else if self.sidebar_peek && Self::is_narrow(window) {
             self.sidebar_peek = false;
             cx.notify();
@@ -1817,7 +1795,6 @@ impl Render for SetonShell {
             .on_action(cx.listener(Self::on_toggle_margin))
             .on_action(cx.listener(Self::on_suggest_marginalia))
             .on_action(cx.listener(Self::on_promote_ghost_tag))
-            .on_action(cx.listener(Self::on_toggle_preview))
             .on_action(cx.listener(Self::on_close_overlay))
             .on_action(cx.listener(Self::on_paste_image))
             .on_action(cx.listener(Self::on_attach_image))
