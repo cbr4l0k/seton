@@ -4,12 +4,18 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["url-title-worker"]
+url-title-worker = ["dep:reqwest"]
+# Reserved for encrypted sync networking.
+sync-net = []
+
 [dependencies]
 chrono.workspace = true
 dirs.workspace = true
 latex-rust.workspace = true
 log.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -141,17 +141,20 @@ impl Core {
             return;
         }
 
-        let repo = self.inner.repository.clone();
-        let wake = Arc::clone(&self.inner.url_worker_wake);
-        let shutdown_rx = self.inner.shutdown_tx.subscribe();
-        let event_tx = self.inner.event_tx.clone();
+        #[cfg(feature = "url-title-worker")]
+        {
+            let repo = self.inner.repository.clone();
+            let wake = Arc::clone(&self.inner.url_worker_wake);
+            let shutdown_rx = self.inner.shutdown_tx.subscribe();
+            let event_tx = self.inner.event_tx.clone();
 
-        self.inner.handle.spawn(async move {
-            if let Err(err) = repo.recover_stuck_url_title_jobs().await {
-                log::error!("failed to recover stuck url title jobs: {err}");
-            }
-            run_url_title_worker(repo, wake, shutdown_rx, event_tx).await;
-        });
+            self.inner.handle.spawn(async move {
+                if let Err(err) = repo.recover_stuck_url_title_jobs().await {
+                    log::error!("failed to recover stuck url title jobs: {err}");
+                }
+                run_url_title_worker(repo, wake, shutdown_rx, event_tx).await;
+            });
+        }
 
         let watcher_repo = self.inner.repository.clone();
         let watcher_shutdown_rx = self.inner.shutdown_tx.subscribe();
@@ -499,6 +502,7 @@ impl Core {
     }
 }
 
+#[cfg(feature = "url-title-worker")]
 async fn run_url_title_worker(
     repository: NoteRepository,
     wake: Arc<Notify>,
@@ -638,6 +642,31 @@ mod tests {
             .unwrap();
         assert!(after_delete.is_empty());
 
+        core.shutdown();
+    }
+
+    #[cfg(not(feature = "url-title-worker"))]
+    #[test]
+    fn offline_capture_persists_resolved_url_label() {
+        let temp = TempDir::new().unwrap();
+        let (core, _events) = Core::start_with_paths(AppPaths::from_root(temp.path())).unwrap();
+        let handle = core.inner.handle.clone();
+        let saved = handle
+            .block_on(core.save_note(SaveNoteInput {
+                note_id: None,
+                body: "Offline capture".into(),
+                capture_contexts: vec![crate::CaptureContextInput::Url {
+                    url: "https://example.com".into(),
+                    display_label: Some("Captured title".into()),
+                    quote: None,
+                }],
+                known_tags: None,
+            }))
+            .unwrap();
+        let note = handle.block_on(core.get_note(saved.id)).unwrap();
+        let context = &note.capture_contexts[0];
+        assert_eq!(context.display_label.as_deref(), Some("Captured title"));
+        assert_eq!(context.url_title_status.as_deref(), Some("resolved"));
         core.shutdown();
     }
 
