@@ -180,3 +180,163 @@ impl Drop for MobileCore {
         self.shutdown()
     }
 }
+
+#[uniffi::export]
+pub fn extract_inline_tags(body: String) -> Vec<String> {
+    seton_core::extract_inline_tags(&body)
+}
+
+fn parse_date(value: &str) -> Result<chrono::NaiveDate> {
+    value
+        .parse::<chrono::NaiveDate>()
+        .ok()
+        .filter(|date| date.to_string() == value)
+        .ok_or_else(|| MobileError::Invalid {
+            message: format!("Expected ISO calendar date, got {value}"),
+        })
+}
+
+/// Rank against a bootstrap snapshot without querying SQLite on each keystroke.
+#[uniffi::export]
+pub fn rank_text_context_suggestions(
+    query: String,
+    selected_labels: Vec<String>,
+    known_text_contexts: Vec<KnownTextContext>,
+    text_context_relationships: Vec<TextContextRelationship>,
+) -> Vec<TagSuggestion> {
+    let known: Vec<_> = known_text_contexts
+        .into_iter()
+        .map(|tag| seton_core::KnownTextContext {
+            label: tag.label,
+            normalized_label: tag.normalized_label,
+            use_count: tag.use_count,
+        })
+        .collect();
+    let relationships: Vec<_> = text_context_relationships
+        .into_iter()
+        .map(|pair| seton_core::TextContextRelationship {
+            left: pair.left,
+            right: pair.right,
+            use_count: pair.use_count,
+        })
+        .collect();
+    seton_core::logic::suggestions::rank_text_context_suggestions(
+        &query,
+        &selected_labels,
+        &known,
+        &relationships,
+    )
+    .into_iter()
+    .map(|s| TagSuggestion {
+        label: s.label,
+        score: s.score,
+        use_count: s.use_count,
+        related_score: s.related_score,
+    })
+    .collect()
+}
+
+#[uniffi::export]
+impl MobileCore {
+    pub async fn list_editable_text_contexts(&self) -> Result<Vec<EditableTextContext>> {
+        Ok(self
+            .core()?
+            .list_editable_text_contexts()
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub async fn rename_text_context(&self, id: String, label: String) -> Result<()> {
+        Ok(self.core()?.rename_text_context(id, label).await?)
+    }
+
+    pub async fn rename_or_merge_text_context(&self, id: String, label: String) -> Result<bool> {
+        Ok(self.core()?.rename_or_merge_text_context(id, label).await?)
+    }
+
+    pub async fn delete_text_context(&self, id: String) -> Result<()> {
+        Ok(self.core()?.delete_text_context(id).await?)
+    }
+
+    pub async fn filter_notes_by_text_contexts(
+        &self,
+        labels: Vec<String>,
+    ) -> Result<Vec<RecentNote>> {
+        Ok(self
+            .core()?
+            .filter_notes_by_text_contexts(labels)
+            .await?
+            .into_iter()
+            .map(Into::into)
+            .collect())
+    }
+
+    pub async fn assign_tags(
+        &self,
+        note_id: String,
+        expected_updated_at: String,
+        labels: Vec<String>,
+        mark_reviewed: bool,
+    ) -> Result<NoteDetail> {
+        Ok(self
+            .core()?
+            .assign_tags(note_id, expected_updated_at, labels, mark_reviewed)
+            .await?
+            .into())
+    }
+
+    /// Sparse local calendar counts, inclusive and ordered by date.
+    pub async fn note_counts_by_day(&self, from: String, to: String) -> Result<Vec<DayCount>> {
+        Ok(self
+            .core()?
+            .note_counts_by_day(parse_date(&from)?, parse_date(&to)?)
+            .await?
+            .into_iter()
+            .map(|(date, count)| DayCount {
+                date: date.to_string(),
+                count,
+            })
+            .collect())
+    }
+
+    pub async fn filter_notes_by_day(&self, date: String) -> Result<DayNotes> {
+        let page = self.core()?.filter_notes_by_day(parse_date(&date)?).await?;
+        Ok(DayNotes {
+            date: page.date.to_string(),
+            notes: page.notes.into_iter().map(Into::into).collect(),
+            total: page.total,
+        })
+    }
+
+    pub async fn list_notes_by_review(
+        &self,
+        reviewed: Option<bool>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<ReviewNotes> {
+        Ok(self
+            .core()?
+            .list_notes_by_review(reviewed, limit.into(), offset.into())
+            .await?
+            .into())
+    }
+
+    pub async fn list_unreviewed_notes(&self) -> Result<ReviewNotes> {
+        Ok(self.core()?.list_unreviewed_notes().await?.into())
+    }
+
+    pub async fn set_note_reviewed(&self, note_id: String, reviewed: bool) -> Result<NoteDetail> {
+        Ok(self
+            .core()?
+            .set_note_reviewed(note_id, reviewed)
+            .await?
+            .into())
+    }
+
+    /// A one-shot request never starts transport while stopped or unpaired.
+    pub fn trigger_sync(&self) -> Result<SyncStatus> {
+        self.sync_status()
+    }
+}

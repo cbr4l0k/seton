@@ -8,6 +8,8 @@ license.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+chrono.workspace = true
+sha2.workspace = true
 seton-core = { path = "../seton-core", default-features = false }
 thiserror.workspace = true
 uniffi = "0.33"
