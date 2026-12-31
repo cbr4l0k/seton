@@ -4,6 +4,7 @@ import java.io.File
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
+import java.util.concurrent.ConcurrentHashMap
 import uniffi.seton_mobile.CaptureContext as FfiCaptureContext
 import uniffi.seton_mobile.CaptureContextInput as FfiCaptureContextInput
 import uniffi.seton_mobile.CaptureContextKind as FfiCaptureContextKind
@@ -21,10 +22,24 @@ import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
 class UniFfiCoreBridge internal constructor(
     private val mobile: MobileCoreInterface,
 ) : SetonCoreBridge {
+    private class CachedKinds(val updatedAt: String, val kinds: Set<ContextKind>)
+
+    /** By note ID. The core's lists leave contexts out, so each note version is read once. */
+    private val contextKinds = ConcurrentHashMap<String, CachedKinds>()
 
     override suspend fun listRecentNotes(limit: Int): List<RecentNote> = guarded {
         if (limit < 0) throw SetonCoreException.Invalid("limit must be non-negative")
-        mobile.listRecentNotes(limit.toUInt()).map(::toRecentNote)
+        mobile.listRecentNotes(limit.toUInt()).map { toRecentNote(it) }
+    }
+
+    override suspend fun listUnreviewedNotes(limit: Int): UnreviewedNotes = guarded {
+        if (limit < 0) throw SetonCoreException.Invalid("limit must be non-negative")
+        val page = mobile.listNotesByReview(reviewed = false, limit = limit.toUInt(), offset = 0u)
+        UnreviewedNotes(page.notes.map { toRecentNote(it) }, page.total.toInt())
+    }
+
+    override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): NoteDetail = guarded {
+        toNoteDetail(mobile.setNoteReviewed(noteId, reviewed))
     }
 
     override suspend fun getNote(noteId: String): NoteDetail = guarded {
@@ -68,18 +83,31 @@ class UniFfiCoreBridge internal constructor(
         }
     }
 
+    private suspend fun toRecentNote(note: FfiRecentNote) = RecentNote(
+        id = note.id,
+        preview = note.preview,
+        updatedAt = parseTimestamp(note.updatedAt),
+        tags = note.textContextLabels,
+        reviewed = note.reviewed,
+        contextKinds = contextKindsOf(note),
+    )
+
+    private suspend fun contextKindsOf(note: FfiRecentNote): Set<ContextKind> {
+        contextKinds[note.id]?.let { if (it.updatedAt == note.updatedAt) return it.kinds }
+        val kinds = try {
+            mobile.getNote(note.id).captureContexts.map(::toCaptureContext).kinds()
+        } catch (_: MobileException.NotFound) {
+            return emptySet() // Deleted since it was listed.
+        }
+        contextKinds[note.id] = CachedKinds(note.updatedAt, kinds)
+        return kinds
+    }
+
     companion object : SetonCoreBridge.Factory {
         override suspend fun open(filesDir: File): SetonCoreBridge = guarded {
             filesDir.mkdirs()
             UniFfiCoreBridge(MobileCore.startWithPaths(filesDir.absolutePath))
         }
-
-        private fun toRecentNote(note: FfiRecentNote): RecentNote = RecentNote(
-            id = note.id,
-            preview = note.preview,
-            updatedAt = parseTimestamp(note.updatedAt),
-            tags = note.textContextLabels,
-        )
 
         private fun toNoteDetail(note: FfiNoteDetail): NoteDetail = NoteDetail(
             id = note.id,
@@ -87,6 +115,7 @@ class UniFfiCoreBridge internal constructor(
             createdAt = parseTimestamp(note.createdAt),
             updatedAt = parseTimestamp(note.updatedAt),
             contexts = note.captureContexts.map(::toCaptureContext),
+            reviewedAt = note.reviewedAt?.let(::parseTimestamp),
         )
 
         private fun toCaptureContext(ctx: FfiCaptureContext): CaptureContext = CaptureContext(

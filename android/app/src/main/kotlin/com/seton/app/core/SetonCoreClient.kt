@@ -23,6 +23,12 @@ class SetonCoreClient(
 
     suspend fun listRecentNotes(limit: Int = 50): List<RecentNote> = call { listRecentNotes(limit) }
 
+    suspend fun listUnreviewedNotes(limit: Int = 50): UnreviewedNotes =
+        call { listUnreviewedNotes(limit) }
+
+    suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): NoteDetail =
+        call { setNoteReviewed(noteId, reviewed) }
+
     suspend fun getNote(noteId: String): NoteDetail = call { getNote(noteId) }
 
     suspend fun saveNote(input: SaveNoteInput): NoteDetail = call { saveNote(input) }

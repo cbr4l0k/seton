@@ -18,6 +18,12 @@ interface SetonCoreBridge {
 
     suspend fun listRecentNotes(limit: Int): List<RecentNote>
 
+    /** Newest first. A [limit] of 0 only counts. */
+    suspend fun listUnreviewedNotes(limit: Int): UnreviewedNotes
+
+    /** Leaves `updatedAt` alone. */
+    suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): NoteDetail
+
     suspend fun getNote(noteId: String): NoteDetail
 
     suspend fun saveNote(input: SaveNoteInput): NoteDetail

@@ -16,6 +16,7 @@ import com.seton.app.core.SetonCoreBridge
 import com.seton.app.core.SetonCoreClient
 import com.seton.app.core.SyncLifecycle
 import com.seton.app.core.SyncState
+import com.seton.app.core.UnreviewedNotes
 import java.io.File
 import java.io.IOException
 import java.net.Proxy
@@ -29,7 +30,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -93,9 +93,9 @@ class PrePairingNetworkGuardTest {
                     app.container.notes.saveNote(
                         SaveNoteInput(noteId = saved.id, body = "Edited offline note")
                     )
-                    assertEquals(1, app.container.notes.recentNotes.first().size)
+                    assertEquals(1, app.container.notes.listRecentNotes(10).size)
                     app.container.notes.deleteNote(saved.id)
-                    assertTrue(app.container.notes.recentNotes.first().isEmpty())
+                    assertTrue(app.container.notes.listRecentNotes(10).isEmpty())
 
                     // Explicitly exercise sync lifecycle hooks; both must stay dormant.
                     app.container.core.resumeSync()
@@ -145,6 +145,8 @@ class PrePairingNetworkGuardTest {
         val unpairedBridge = object : SetonCoreBridge {
             private val emptyNote = NoteDetail("id", "", Instant.EPOCH, Instant.EPOCH, emptyList())
             override suspend fun listRecentNotes(limit: Int) = emptyList<RecentNote>()
+            override suspend fun listUnreviewedNotes(limit: Int) = UnreviewedNotes(emptyList(), 0)
+            override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean) = emptyNote
             override suspend fun getNote(noteId: String) = emptyNote
             override suspend fun saveNote(input: SaveNoteInput) = emptyNote
             override suspend fun deleteNote(noteId: String) = Unit

@@ -75,10 +75,37 @@ class UniFfiCoreBridgeTest {
         assertEquals(listOf("rust"), recent.single().tags)
         assertEquals(Instant.parse("2026-01-02T04:05:06Z"), recent.single().updatedAt)
 
+        assertEquals(
+            setOf(ContextKind.Link, ContextKind.Quote, ContextKind.Image, ContextKind.Media),
+            recent.single().contextKinds,
+        )
+
         assertEquals(saved, bridge.getNote("note-1"))
 
         bridge.deleteNote("note-1")
         assertEquals(listOf("note-1"), fake.deletedIds)
+    }
+
+    @Test
+    fun listsUnreviewedNotesAndReviewsThem() = runTest {
+        val fake = FakeMobileCore()
+        val bridge = UniFfiCoreBridge(fake)
+        bridge.saveNote(SaveNoteInput("note-1", "body", listOf(ContextContent.Image("a.png"))))
+
+        val page = bridge.listUnreviewedNotes(10)
+        assertEquals(1, page.total)
+        assertEquals("note-1", page.notes.single().id)
+        assertEquals(setOf(ContextKind.Image), page.notes.single().contextKinds)
+
+        bridge.listRecentNotes(10)
+        assertEquals("contexts are read once per note version", 1, fake.noteReads)
+
+        assertEquals(
+            Instant.parse("2026-01-03T00:00:00Z"),
+            bridge.setNoteReviewed("note-1", true).reviewedAt,
+        )
+        assertEquals(UnreviewedNotes(emptyList(), 0), bridge.listUnreviewedNotes(10))
+        assertTrue(bridge.listRecentNotes(10).single().reviewed)
     }
 
     @Test
@@ -120,6 +147,7 @@ class UniFfiCoreBridgeTest {
         var nextError: MobileException? = null
         var status: FfiSyncStatus = FfiSyncStatus.STOPPED
         var shutDown = false
+        var noteReads = 0
         var closed = false
         val deletedIds = mutableListOf<String>()
         private var stored: FfiNoteDetail? = null
@@ -234,6 +262,7 @@ class UniFfiCoreBridgeTest {
 
         override suspend fun getNote(noteId: String): FfiNoteDetail {
             checkError()
+            noteReads++
             return stored?.takeIf { it.id == noteId } ?: throw MobileException.NotFound(noteId)
         }
 
@@ -253,7 +282,7 @@ class UniFfiCoreBridgeTest {
                     createdAt = note.createdAt,
                     updatedAt = note.updatedAt,
                     textContextLabels = note.captureContexts.mapNotNull { it.textValue },
-                    reviewed = false,
+                    reviewed = note.reviewedAt != null,
                 )
             )
         }
@@ -297,12 +326,17 @@ class UniFfiCoreBridgeTest {
         override suspend fun filterNotesByTextContexts(labels: List<String>): List<FfiRecentNote> = error("unused")
         override suspend fun getNoteForSync(noteId: String): SyncNote? = error("unused")
         override suspend fun listEditableTextContexts(): List<EditableTextContext> = error("unused")
-        override suspend fun listNotesByReview(reviewed: Boolean?, limit: UInt, offset: UInt): ReviewNotes = error("unused")
+        override suspend fun listNotesByReview(reviewed: Boolean?, limit: UInt, offset: UInt): ReviewNotes {
+            val notes = listRecentNotes(limit).filter { it.reviewed == reviewed }
+            return ReviewNotes(notes, notes.size.toUInt())
+        }
         override suspend fun listUnreviewedNotes(): ReviewNotes = error("unused")
         override suspend fun noteCountsByDay(from: String, to: String): List<DayCount> = error("unused")
         override suspend fun renameOrMergeTextContext(id: String, label: String): Boolean = error("unused")
         override suspend fun renameTextContext(id: String, label: String) = error("unused")
         override suspend fun searchNotes(query: String): List<NoteSearchResult> = error("unused")
-        override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): FfiNoteDetail = error("unused")
+        override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): FfiNoteDetail =
+            stored!!.copy(reviewedAt = if (reviewed) "2026-01-03T00:00:00+00:00" else null)
+                .also { stored = it }
     }
 }

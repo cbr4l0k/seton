@@ -2,6 +2,8 @@
 
 Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
+![The Notes feed: Recent, Unreviewed, Recent in dark mode, and both empty states](docs/notes-feed.png)
+
 ![Empty list, a saved note, and the editor](docs/shell.png)
 
 ## Build

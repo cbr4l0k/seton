@@ -14,6 +14,8 @@ import androidx.compose.ui.unit.sp
 private val Light = lightColorScheme(
     primary = Color(0xFF0E5F6E),
     onPrimary = Color(0xFFFAFBFA),
+    secondaryContainer = Color(0xFFDAE4E1),
+    onSecondaryContainer = Color(0xFF1B201E),
     background = Color(0xFFF3F4F1),
     onBackground = Color(0xFF1B201E),
     surface = Color(0xFFF3F4F1),
@@ -24,11 +26,18 @@ private val Light = lightColorScheme(
     outline = Color(0xFF76817D),
     outlineVariant = Color(0xFFD6DCD7),
     error = Color(0xFFAD2628),
+    errorContainer = Color(0xFFEBDDD9),
+    onErrorContainer = Color(0xFFAD2628),
+    inverseSurface = Color(0xFF1E2220),
+    inverseOnSurface = Color(0xFFDCE1DD),
+    inversePrimary = Color(0xFF56BCC9),
 )
 
 private val Dark = darkColorScheme(
     primary = Color(0xFF56BCC9),
     onPrimary = Color(0xFF0E1211),
+    secondaryContainer = Color(0xFF1F3032),
+    onSecondaryContainer = Color(0xFFDCE1DD),
     background = Color(0xFF151817),
     onBackground = Color(0xFFDCE1DD),
     surface = Color(0xFF151817),
@@ -39,6 +48,11 @@ private val Dark = darkColorScheme(
     outline = Color(0xFF6A7670),
     outlineVariant = Color(0xFF282E2B),
     error = Color(0xFFEE7770),
+    errorContainer = Color(0xFF352624),
+    onErrorContainer = Color(0xFFEE7770),
+    inverseSurface = Color(0xFFDCE1DD),
+    inverseOnSurface = Color(0xFF1B201E),
+    inversePrimary = Color(0xFF0E5F6E),
 )
 
 // As on desktop: bodyLarge, in serif, is the writer's words; sans is the app.
