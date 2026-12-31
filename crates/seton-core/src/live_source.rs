@@ -12,8 +12,11 @@ use serde::Deserialize;
 /// Longest passage kept with a note; also keeps IPC requests well under their cap.
 pub const MAX_QUOTE_CHARS: usize = 4_000;
 /// Titles come from pages, so keep them from crowding out the IPC request.
+#[cfg_attr(not(all(unix, not(target_os = "android"))), allow(dead_code))]
 const MAX_LABEL_CHARS: usize = 300;
+#[cfg_attr(not(all(unix, not(target_os = "android"))), allow(dead_code))]
 const MAX_URL_BYTES: usize = 8 * 1024;
+#[cfg_attr(not(all(unix, not(target_os = "android"))), allow(dead_code))]
 const MAX_REPLY_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -32,6 +35,7 @@ pub struct LiveSource {
     pub focused: bool,
 }
 
+#[cfg_attr(not(all(unix, not(target_os = "android"))), allow(dead_code))]
 impl LiveSource {
     fn parse(bytes: &[u8]) -> Option<Self> {
         let raw: Self = serde_json::from_slice(bytes).ok()?;
@@ -54,6 +58,7 @@ impl LiveSource {
 }
 
 /// Collapses layout whitespace and hard line breaks, then caps the length.
+#[cfg_attr(not(all(unix, not(target_os = "android"))), allow(dead_code))]
 fn clean_text(raw: &str, max_chars: usize) -> Option<String> {
     let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
     if joined.is_empty() {
@@ -65,15 +70,15 @@ fn clean_text(raw: &str, max_chars: usize) -> Option<String> {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 pub use platform::{query_browser, query_zotero, run_native_host};
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, not(target_os = "android"))))]
 pub fn run_native_host() -> std::io::Result<()> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "android")))]
 mod platform {
     use std::collections::HashMap;
     use std::io::{self, BufRead, BufReader, Read, Write};

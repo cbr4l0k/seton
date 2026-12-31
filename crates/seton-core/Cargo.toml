@@ -12,7 +12,6 @@ sync-net = []
 
 [dependencies]
 chrono.workspace = true
-dirs.workspace = true
 latex-rust.workspace = true
 log.workspace = true
 reqwest = { workspace = true, optional = true }
@@ -23,6 +22,9 @@ sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+dirs.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
