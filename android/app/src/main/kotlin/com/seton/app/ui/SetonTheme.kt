@@ -1,0 +1,63 @@
+package com.seton.app.ui
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.sp
+
+// The desktop palette (crates/seton/src/theme.rs) in Material's roles.
+private val Light = lightColorScheme(
+    primary = Color(0xFF0E5F6E),
+    onPrimary = Color(0xFFFAFBFA),
+    background = Color(0xFFF3F4F1),
+    onBackground = Color(0xFF1B201E),
+    surface = Color(0xFFF3F4F1),
+    onSurface = Color(0xFF1B201E),
+    onSurfaceVariant = Color(0xFF5B6662),
+    surfaceContainer = Color(0xFFE9ECE8),
+    surfaceContainerHigh = Color(0xFFFAFBFA),
+    outline = Color(0xFF76817D),
+    outlineVariant = Color(0xFFD6DCD7),
+    error = Color(0xFFAD2628),
+)
+
+private val Dark = darkColorScheme(
+    primary = Color(0xFF56BCC9),
+    onPrimary = Color(0xFF0E1211),
+    background = Color(0xFF151817),
+    onBackground = Color(0xFFDCE1DD),
+    surface = Color(0xFF151817),
+    onSurface = Color(0xFFDCE1DD),
+    onSurfaceVariant = Color(0xFF86938D),
+    surfaceContainer = Color(0xFF101312),
+    surfaceContainerHigh = Color(0xFF1E2220),
+    outline = Color(0xFF6A7670),
+    outlineVariant = Color(0xFF282E2B),
+    error = Color(0xFFEE7770),
+)
+
+// As on desktop: bodyLarge, in serif, is the writer's words; sans is the app.
+private val Type = Typography().run {
+    copy(
+        bodyLarge = bodyLarge.copy(
+            fontFamily = FontFamily.Serif,
+            fontSize = 18.sp,
+            lineHeight = 28.sp,
+            letterSpacing = 0.sp,
+        )
+    )
+}
+
+@Composable
+fun SetonTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = if (isSystemInDarkTheme()) Dark else Light,
+        typography = Type,
+        content = content,
+    )
+}

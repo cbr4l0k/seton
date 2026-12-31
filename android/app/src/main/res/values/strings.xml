@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Seton</string>
+    <string name="notes_title">Notes</string>
+    <string name="new_note">New note</string>
+    <string name="notes_empty_title">No notes yet</string>
+    <string name="notes_empty_body">What you write is saved on this phone.</string>
+    <string name="notes_failed">Your notes couldn’t be opened. Close Seton and open it again.</string>
+    <string name="note_without_text">No text</string>
+    <string name="editor_hint">Start writing</string>
+    <string name="editor_load_failed">This note couldn’t be opened. It may have been deleted.</string>
+    <string name="editor_save_failed">Your changes couldn’t be saved. Try again.</string>
+    <string name="editor_delete_failed">This note couldn’t be deleted. Try again.</string>
+    <string name="back">Back</string>
+    <string name="delete">Delete</string>
+    <string name="cancel">Cancel</string>
+    <string name="delete_question">Delete this note?</string>
+    <string name="delete_explanation">You won’t be able to get it back.</string>
+</resources>

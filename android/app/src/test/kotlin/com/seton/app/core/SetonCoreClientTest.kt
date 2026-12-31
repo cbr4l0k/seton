@@ -1,0 +1,78 @@
+package com.seton.app.core
+
+import android.os.Looper
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.io.File
+import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class SetonCoreClientTest {
+    private val calls = CopyOnWriteArrayList<String>()
+    private var sync = SyncState.Unpaired
+
+    private fun record(call: String) {
+        assertFalse("$call ran on the main thread", Looper.getMainLooper().isCurrentThread)
+        calls += call
+    }
+
+    private val bridge = object : SetonCoreBridge {
+        private val note = NoteDetail("id", "body", Instant.EPOCH, Instant.EPOCH, emptyList())
+
+        override suspend fun listRecentNotes(limit: Int) = emptyList<RecentNote>().also { record("list") }
+        override suspend fun getNote(noteId: String) = note.also { record("get") }
+        override suspend fun saveNote(input: SaveNoteInput) = note.also { record("save") }
+        override suspend fun deleteNote(noteId: String) = record("delete")
+        override suspend fun syncState() = sync.also { record("syncState") }
+        override suspend fun startSync() = record("startSync")
+        override suspend fun stopSync() = record("stopSync")
+        override suspend fun shutdown() = record("shutdown")
+    }
+
+    private val client = SetonCoreClient({ bridge.also { record("open") } }) {
+        record("filesDir")
+        File("unused")
+    }
+
+    @Test
+    fun everyCallFromTheMainThreadRunsOffIt() = runBlocking {
+        client.listRecentNotes()
+        client.getNote("id")
+        client.saveNote(SaveNoteInput(body = "body"))
+        client.deleteNote("id")
+        client.shutdown()
+        assertEquals(
+            listOf("filesDir", "open", "list", "get", "save", "delete", "shutdown"),
+            calls,
+        )
+    }
+
+    @Test
+    fun concurrentFirstCallsShareOneCore() = runBlocking {
+        List(20) { async { client.listRecentNotes() } }.awaitAll()
+        assertEquals(1, calls.count { it == "open" })
+    }
+
+    @Test
+    fun syncStaysDormantUntilPaired() = runBlocking {
+        client.resumeSync()
+        client.pauseSync()
+        assertEquals(emptyList<String>(), calls.filter { it == "startSync" || it == "stopSync" })
+
+        sync = SyncState.Stopped
+        client.resumeSync()
+        sync = SyncState.Running
+        client.pauseSync()
+        assertEquals(
+            listOf("startSync", "stopSync"),
+            calls.filter { it == "startSync" || it == "stopSync" },
+        )
+    }
+}

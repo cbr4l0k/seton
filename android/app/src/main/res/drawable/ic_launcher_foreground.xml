@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two written lines, with the caret waiting on the second. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M35,45H73M35,63H53"
+        android:strokeColor="#FAFBFA"
+        android:strokeLineCap="round"
+        android:strokeWidth="6" />
+    <path
+        android:pathData="M63,55V71"
+        android:strokeColor="#FAFBFA"
+        android:strokeLineCap="round"
+        android:strokeWidth="4" />
+</vector>
