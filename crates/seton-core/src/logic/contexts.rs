@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use crate::domain::capture_context::{CaptureContext, CaptureContextInput, CaptureContextKind};
+use crate::domain::capture_context::{
+    CaptureContext, CaptureContextInput, CaptureContextKind, SourceCapture,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftImage {
@@ -56,6 +58,7 @@ impl DraftImage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DraftCaptureContext {
+    Source(SourceCapture),
     Text {
         label: String,
     },
@@ -113,6 +116,14 @@ impl DraftCaptureContext {
     /// Short human-readable label for status / undo messages.
     pub fn summary_label(&self) -> String {
         match self {
+            Self::Source(source) => source
+                .label
+                .as_ref()
+                .or(source.uri.as_ref())
+                .or(source.media_artist.as_ref())
+                .or(source.quote.as_ref())
+                .cloned()
+                .unwrap_or_default(),
             Self::Text { label } => format!("#{label}"),
             Self::Url {
                 url,
@@ -129,6 +140,7 @@ impl DraftCaptureContext {
 
     pub fn from_domain(ctx: &CaptureContext) -> Option<Self> {
         match ctx.kind {
+            CaptureContextKind::Source => ctx.source().map(Self::Source),
             CaptureContextKind::Text => {
                 let label = ctx.text_value.as_deref()?.trim();
                 if label.is_empty() {
@@ -169,6 +181,7 @@ impl DraftCaptureContext {
     /// `ImageFile` when a managed copy already exists (fixes re-copy bug #2).
     pub fn to_save_input(&self) -> CaptureContextInput {
         match self {
+            Self::Source(source) => CaptureContextInput::Source(source.clone()),
             Self::Text { label } => CaptureContextInput::Text {
                 text: label.trim().to_string(),
             },
@@ -439,6 +452,7 @@ pub fn normalize_text_label(value: &str) -> Option<(String, String)> {
 
 pub fn context_key(context: &DraftCaptureContext) -> String {
     match context {
+        DraftCaptureContext::Source(source) => format!("source:{}", source.key()),
         DraftCaptureContext::Text { label } => format!("text:{}", label.trim().to_lowercase()),
         DraftCaptureContext::Url { url, quote, .. } => {
             let url = url.trim().to_lowercase();

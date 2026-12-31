@@ -1,7 +1,26 @@
 use std::sync::Arc;
 
+/// A passage, document or media item. Local identifiers are opaque, never fetched.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct SourceCapture {
+    pub quote: Option<String>,
+    /// Book, document or media title.
+    pub label: Option<String>,
+    pub uri: Option<String>,
+    /// Artist or channel.
+    pub media_artist: Option<String>,
+    pub media_position_ms: Option<i64>,
+}
+
+impl SourceCapture {
+    pub(crate) fn key(&self) -> String {
+        serde_json::to_string(self).expect("source contains only strings and integers")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureContextInput {
+    Source(SourceCapture),
     Text {
         text: String,
     },
@@ -31,6 +50,7 @@ pub enum CaptureContextInput {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CaptureContextKind {
+    Source,
     Text,
     Url,
     Image,
@@ -46,6 +66,9 @@ pub struct CaptureContext {
     pub url_value: Option<String>,
     pub display_label: Option<String>,
     pub quote: Option<String>,
+    pub source_uri: Option<String>,
+    pub media_artist: Option<String>,
+    pub media_position_ms: Option<i64>,
     pub url_title_status: Option<String>,
     pub url_title_error: Option<String>,
     pub url_title_fetched_at: Option<String>,
@@ -56,6 +79,16 @@ pub struct CaptureContext {
 }
 
 impl CaptureContext {
+    pub fn source(&self) -> Option<SourceCapture> {
+        (self.kind == CaptureContextKind::Source).then(|| SourceCapture {
+            quote: self.quote.clone(),
+            label: self.display_label.clone(),
+            uri: self.source_uri.clone(),
+            media_artist: self.media_artist.clone(),
+            media_position_ms: self.media_position_ms,
+        })
+    }
+
     pub fn is_image(&self) -> bool {
         matches!(self.kind, CaptureContextKind::Image)
     }

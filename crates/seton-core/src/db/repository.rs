@@ -8,7 +8,9 @@ use sha2::{Digest, Sha256};
 use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use uuid::Uuid;
 
-use crate::domain::capture_context::{CaptureContext, CaptureContextInput, CaptureContextKind};
+use crate::domain::capture_context::{
+    CaptureContext, CaptureContextInput, CaptureContextKind, SourceCapture,
+};
 use crate::domain::note::{
     DayCounts, DayNotes, EditableTextContext, HighlightedText, KnownTextContext, MatchedTag,
     NoteDetail, NoteSearchResult, RecentNote, ReviewNotes, TextContextRelationship,
@@ -153,7 +155,35 @@ impl NoteRepository {
 
     pub async fn save_note(&self, input: SaveNoteInput) -> CoreResult<NoteDetail> {
         let body = input.body.trim();
-        if body.is_empty() {
+        for context in &input.capture_contexts {
+            match context {
+                CaptureContextInput::Source(source) => {
+                    if source.media_position_ms.is_some_and(|ms| ms < 0)
+                        || ![
+                            &source.quote,
+                            &source.label,
+                            &source.uri,
+                            &source.media_artist,
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|s| !s.trim().is_empty())
+                    {
+                        return Err(CoreError::Invalid("invalid capture source".into()));
+                    }
+                }
+                CaptureContextInput::Url { url, .. } if url.trim().is_empty() => {
+                    return Err(CoreError::Invalid("missing URL".into()));
+                }
+                _ => {}
+            }
+        }
+        if body.is_empty()
+            && input
+                .capture_contexts
+                .iter()
+                .all(|c| matches!(c, CaptureContextInput::Text { .. }))
+        {
             return Err(CoreError::Invalid("note body cannot be empty".into()));
         }
 
@@ -301,8 +331,8 @@ impl NoteRepository {
             }
             sqlx::query(
                 "INSERT INTO capture_contexts (
-                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, created_at, updated_at, sort_order
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, source_label, source_uri, media_artist, media_position_ms, created_at, updated_at, sort_order
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&persisted.id)
             .bind(&persisted.note_id)
@@ -310,13 +340,17 @@ impl NoteRepository {
             .bind(persisted.text_context_id.as_deref())
             .bind(persisted.text_value.as_deref())
             .bind(persisted.url_value.as_deref())
-            .bind(persisted.display_label.as_deref())
+            .bind(persisted.display_label.as_deref().filter(|_| persisted.kind == CaptureContextKind::Url))
             .bind(persisted.url_title_status.as_deref())
             .bind(persisted.url_title_error.as_deref())
             .bind(persisted.url_title_fetched_at.as_deref())
             .bind(persisted.source_path.as_deref())
             .bind(persisted.managed_path.as_deref())
             .bind(persisted.quote.as_deref())
+            .bind(persisted.display_label.as_deref().filter(|_| persisted.kind == CaptureContextKind::Source))
+            .bind(&persisted.source_uri)
+            .bind(&persisted.media_artist)
+            .bind(persisted.media_position_ms)
             .bind(&persisted.created_at)
             .bind(&persisted.updated_at)
             .bind(position)
@@ -917,9 +951,9 @@ impl NoteRepository {
             return Ok(HashMap::new());
         }
         let mut qb: QueryBuilder<'_, Sqlite> = QueryBuilder::new(
-            "SELECT note_id, COALESCE(NULLIF(url_label, ''), url_value)
+            "SELECT note_id, COALESCE(NULLIF(source_label, ''), source_uri, media_artist, NULLIF(url_label, ''), url_value)
              FROM capture_contexts
-             WHERE context_type = 'url' AND note_id IN (",
+             WHERE context_type IN ('url', 'source') AND note_id IN (",
         );
         let mut sep = qb.separated(", ");
         for id in note_ids {
@@ -1653,6 +1687,7 @@ impl NoteRepository {
                     capture_contexts.source_path,
                     capture_contexts.managed_path,
                     capture_contexts.quote,
+                    capture_contexts.source_label, capture_contexts.source_uri, capture_contexts.media_artist, capture_contexts.media_position_ms,
                     capture_contexts.created_at,
                     capture_contexts.updated_at
                  FROM capture_contexts
@@ -1756,6 +1791,10 @@ struct CaptureContextRow {
     source_path: Option<String>,
     managed_path: Option<String>,
     quote: Option<String>,
+    source_label: Option<String>,
+    source_uri: Option<String>,
+    media_artist: Option<String>,
+    media_position_ms: Option<i64>,
     created_at: String,
     updated_at: String,
 }
@@ -1769,7 +1808,11 @@ impl CaptureContextRow {
             text_context_id: self.text_context_id,
             text_value: self.text_value,
             url_value: self.url_value,
-            display_label: self.url_label,
+            display_label: self.source_label.or(self.url_label),
+            source_uri: self.source_uri,
+            media_artist: self.media_artist,
+            media_position_ms: self.media_position_ms,
+
             url_title_status: self.url_title_status,
             url_title_error: self.url_title_error,
             url_title_fetched_at: self.url_title_fetched_at,
@@ -1903,6 +1946,7 @@ where
             capture_contexts.source_path,
             capture_contexts.managed_path,
             capture_contexts.quote,
+            capture_contexts.source_label, capture_contexts.source_uri, capture_contexts.media_artist, capture_contexts.media_position_ms,
             capture_contexts.created_at,
             capture_contexts.updated_at
          FROM capture_contexts
@@ -1920,6 +1964,7 @@ where
 
 #[derive(Debug, PartialEq, Eq)]
 struct NonTextContentSignature {
+    sources: Vec<SourceCapture>,
     urls: Vec<(String, Option<String>)>,
     images: Vec<String>,
 }
@@ -1931,11 +1976,13 @@ fn canonical_or_raw_path(path: &str) -> String {
 }
 
 fn non_text_content_signature(contexts: &[CaptureContext]) -> NonTextContentSignature {
+    let mut sources = Vec::new();
     let mut urls = Vec::new();
     let mut images = Vec::new();
 
     for ctx in contexts {
         match ctx.kind {
+            CaptureContextKind::Source => sources.extend(ctx.source()),
             CaptureContextKind::Text => {}
             CaptureContextKind::Url => {
                 let url = ctx.url_value.as_deref().unwrap_or("").trim().to_string();
@@ -1961,11 +2008,17 @@ fn non_text_content_signature(contexts: &[CaptureContext]) -> NonTextContentSign
 
     urls.sort();
     images.sort();
-    NonTextContentSignature { urls, images }
+    sources.sort();
+    NonTextContentSignature {
+        sources,
+        urls,
+        images,
+    }
 }
 
 fn domain_context_to_hash_input(ctx: &CaptureContext) -> Option<CaptureContextInput> {
     match ctx.kind {
+        CaptureContextKind::Source => ctx.source().map(CaptureContextInput::Source),
         CaptureContextKind::Text => {
             let text = ctx.text_value.as_deref()?.trim();
             if text.is_empty() {
@@ -2029,6 +2082,22 @@ fn render_export_note(body: String, capture_contexts: Vec<CaptureContextRow>) ->
 fn export_context_label(context: CaptureContextRow) -> String {
     match context.context_type.as_str() {
         "text" => format!("- {}", context.text_value.unwrap_or_default()),
+        "source" => {
+            let label = [
+                context.source_label,
+                context.media_artist,
+                context.source_uri,
+                context.media_position_ms.map(|ms| format!("{ms} ms")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            match context.quote {
+                Some(quote) => format!("- {label}\n  > {quote}"),
+                None => format!("- {label}"),
+            }
+        }
         "url" => match context.quote {
             Some(quote) => format!(
                 "- [{}]({})\n  > {quote}",
@@ -2097,13 +2166,16 @@ async fn searchable_tag_text(
         "SELECT
             CASE
                 WHEN capture_contexts.context_type = 'text' THEN trim(COALESCE(text_contexts.label, capture_contexts.text_value, ''))
+                WHEN capture_contexts.context_type = 'source' THEN rtrim(
+                    COALESCE(source_label, '') || ' ' || COALESCE(media_artist, '') || ' ' ||
+                    COALESCE(source_uri, '') || COALESCE(' ||| ❝ ' || REPLACE(quote, '|||', '|'), ''))
                 WHEN capture_contexts.context_type = 'url' THEN trim(COALESCE(capture_contexts.url_label, capture_contexts.url_value, '') || COALESCE(' ||| ❝ ' || REPLACE(capture_contexts.quote, '|||', '|'), ''))
                 ELSE ''
             END AS value
          FROM capture_contexts
          LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
          WHERE capture_contexts.note_id = ?
-           AND capture_contexts.context_type IN ('text', 'url')
+           AND capture_contexts.context_type IN ('text', 'url', 'source')
          ORDER BY capture_contexts.sort_order NULLS LAST, capture_contexts.created_at ASC, capture_contexts.id ASC",
     )
     .bind(note_id)
@@ -2160,6 +2232,7 @@ fn parse_highlighted_tags(value: &str) -> Vec<MatchedTag> {
 
 fn matches_input(paths: &AppPaths, old: &CaptureContext, input: &CaptureContextInput) -> bool {
     match input {
+        CaptureContextInput::Source(source) => old.source().as_ref() == Some(source),
         CaptureContextInput::Text { text } => {
             old.kind == CaptureContextKind::Text
                 && old
@@ -2207,6 +2280,26 @@ async fn persist_capture_context(
     let id = Uuid::new_v4().to_string();
 
     let context = match input {
+        CaptureContextInput::Source(source) => CaptureContext {
+            id,
+            note_id: note_id.to_string(),
+            kind: CaptureContextKind::Source,
+            text_context_id: None,
+            text_value: None,
+            url_value: None,
+            display_label: source.label.clone(),
+            url_title_status: None,
+            url_title_error: None,
+            url_title_fetched_at: None,
+            source_path: None,
+            managed_path: None,
+            quote: source.quote.clone(),
+            source_uri: source.uri.clone(),
+            media_artist: source.media_artist.clone(),
+            media_position_ms: source.media_position_ms,
+            created_at: now.clone(),
+            updated_at: now,
+        },
         CaptureContextInput::Text { text } => CaptureContext {
             id,
             note_id: note_id.to_string(),
@@ -2220,6 +2313,9 @@ async fn persist_capture_context(
             url_title_fetched_at: None,
             source_path: None,
             managed_path: None,
+            source_uri: None,
+            media_artist: None,
+            media_position_ms: None,
             quote: None,
             created_at: now.clone(),
             updated_at: now,
@@ -2279,6 +2375,9 @@ async fn persist_capture_context(
                 url_title_fetched_at: metadata.fetched_at,
                 source_path: None,
                 managed_path: None,
+                source_uri: None,
+                media_artist: None,
+                media_position_ms: None,
                 quote: quote
                     .as_deref()
                     .map(str::trim)
@@ -2317,6 +2416,9 @@ async fn persist_capture_context(
                 url_title_fetched_at: None,
                 source_path: final_source,
                 managed_path: Some(final_managed),
+                source_uri: None,
+                media_artist: None,
+                media_position_ms: None,
                 quote: None,
                 created_at: now.clone(),
                 updated_at: now,
@@ -2338,6 +2440,9 @@ async fn persist_capture_context(
                 url_title_fetched_at: None,
                 source_path: None,
                 managed_path: Some(validated_path.display().to_string()),
+                source_uri: None,
+                media_artist: None,
+                media_position_ms: None,
                 quote: None,
                 created_at: now.clone(),
                 updated_at: now,
@@ -2365,6 +2470,9 @@ async fn persist_capture_context(
                 url_title_fetched_at: None,
                 source_path: None,
                 managed_path: Some(managed_path.display().to_string()),
+                source_uri: None,
+                media_artist: None,
+                media_position_ms: None,
                 quote: None,
                 created_at: now.clone(),
                 updated_at: now,
@@ -2671,6 +2779,10 @@ fn compute_content_hash(body: &str, capture_contexts: &[CaptureContextInput]) ->
 
     for context in capture_contexts {
         match context {
+            CaptureContextInput::Source(source) => {
+                hasher.update(b"source:");
+                hasher.update(source.key());
+            }
             CaptureContextInput::Text { text } => {
                 hasher.update(b"text:");
                 hasher.update(text.trim().as_bytes());
@@ -2717,6 +2829,7 @@ fn compute_content_hash(body: &str, capture_contexts: &[CaptureContextInput]) ->
 
 fn parse_context_kind(value: &str) -> CoreResult<CaptureContextKind> {
     match value {
+        "source" => Ok(CaptureContextKind::Source),
         "text" => Ok(CaptureContextKind::Text),
         "url" => Ok(CaptureContextKind::Url),
         "image" => Ok(CaptureContextKind::Image),
@@ -2728,6 +2841,7 @@ fn parse_context_kind(value: &str) -> CoreResult<CaptureContextKind> {
 
 fn context_kind_as_str(kind: &CaptureContextKind) -> &'static str {
     match kind {
+        CaptureContextKind::Source => "source",
         CaptureContextKind::Text => "text",
         CaptureContextKind::Url => "url",
         CaptureContextKind::Image => "image",
@@ -2745,7 +2859,7 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::db::schema::connect;
-    use crate::domain::capture_context::{CaptureContextInput, CaptureContextKind};
+    use crate::domain::capture_context::{CaptureContextInput, CaptureContextKind, SourceCapture};
     use crate::error::CoreError;
     use crate::paths::AppPaths;
     use crate::url_titles::fetcher::{UrlTitleFetchFuture, UrlTitleFetchResult, UrlTitleFetcher};
@@ -2855,6 +2969,144 @@ mod tests {
             note
         );
         assert!(repo.search_notes("after", 5).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn empty_body_requires_a_capture_beyond_tags() {
+        let repo = test_repo().await;
+        let save = |capture_contexts| SaveNoteInput {
+            note_id: None,
+            body: "  ".into(),
+            capture_contexts,
+            known_tags: None,
+        };
+        for contexts in [
+            vec![],
+            vec![CaptureContextInput::Text { text: "tag".into() }],
+            vec![CaptureContextInput::Source(SourceCapture {
+                quote: Some(" ".into()),
+                ..Default::default()
+            })],
+            vec![CaptureContextInput::Source(SourceCapture {
+                label: Some("Track".into()),
+                media_position_ms: Some(-1),
+                ..Default::default()
+            })],
+        ] {
+            assert!(matches!(
+                repo.save_note(save(contexts)).await,
+                Err(CoreError::Invalid(_))
+            ));
+        }
+        for context in [
+            CaptureContextInput::Url {
+                url: "https://example.org".into(),
+                display_label: None,
+                quote: None,
+            },
+            CaptureContextInput::ImagePasted {
+                bytes: Arc::from(&b"image"[..]),
+                mime_type: "image/png".into(),
+                file_name: None,
+            },
+        ] {
+            let note = repo.save_note(save(vec![context])).await.unwrap();
+            assert!(note.body.is_empty());
+            assert_eq!(note.capture_contexts.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn sources_round_trip_through_edits_and_full_text_search() {
+        let repo = test_repo().await;
+        for (source, terms) in [
+            (
+                SourceCapture {
+                    quote: Some("  verbatim\n excerpt  ".into()),
+                    ..Default::default()
+                },
+                vec!["verbatim"],
+            ),
+            (
+                SourceCapture {
+                    label: Some("Almanac".into()),
+                    ..Default::default()
+                },
+                vec!["almanac"],
+            ),
+            (
+                SourceCapture {
+                    label: Some("Botany".into()),
+                    quote: Some("Heliotropic plants".into()),
+                    ..Default::default()
+                },
+                vec!["botany", "heliotropic"],
+            ),
+            (
+                SourceCapture {
+                    uri: Some("content://documents/minerals.pdf".into()),
+                    quote: Some("Quartz".into()),
+                    ..Default::default()
+                },
+                vec!["minerals", "quartz"],
+            ),
+            (
+                SourceCapture {
+                    label: Some("Nocturne".into()),
+                    media_artist: Some("Chopin".into()),
+                    media_position_ms: Some(123_456),
+                    ..Default::default()
+                },
+                vec!["nocturne", "chopin"],
+            ),
+        ] {
+            let saved = repo
+                .save_note(SaveNoteInput {
+                    note_id: None,
+                    body: String::new(),
+                    capture_contexts: vec![CaptureContextInput::Source(source.clone())],
+                    known_tags: None,
+                })
+                .await
+                .unwrap();
+            let ctx = &saved.capture_contexts[0];
+            assert_eq!(ctx.source().as_ref(), Some(&source));
+            assert!(ctx.url_value.is_none() && ctx.url_title_status.is_none());
+            let mut remote = repo.get_note_for_sync(&saved.id).await.unwrap().unwrap();
+            remote.updated_at = "2030-01-01T00:00:00Z".into();
+            repo.apply_remote_note(&remote).await.unwrap();
+            let hits = repo.search_notes(terms[0], 5).await.unwrap();
+            assert_eq!(hits[0].id, saved.id);
+            assert_eq!(hits[0].updated_at, remote.updated_at);
+            if source.label.is_none() && source.uri.is_none() {
+                assert!(hits[0].matched_tags.is_empty());
+            }
+            let draft = crate::logic::contexts::DraftCaptureContext::from_domain(ctx).unwrap();
+            let edited = repo
+                .save_note(SaveNoteInput {
+                    note_id: Some(saved.id.clone()),
+                    body: "edited".into(),
+                    capture_contexts: vec![draft.to_save_input()],
+                    known_tags: None,
+                })
+                .await
+                .unwrap();
+            assert_eq!(edited.capture_contexts, saved.capture_contexts);
+            for term in terms {
+                let hits = repo.search_notes(term, 5).await.unwrap();
+                assert_eq!(hits.len(), 1, "{term}");
+                assert_eq!(hits[0].id, saved.id);
+            }
+            repo.delete_note(&saved.id).await.unwrap();
+            let count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM sync_tombstones WHERE entity_type = 'capture_context' AND entity_id = ?",
+            )
+            .bind(&ctx.id)
+            .fetch_one(&repo.pool)
+            .await
+            .unwrap();
+            assert_eq!(count, 1);
+        }
     }
 
     #[tokio::test]
@@ -3913,6 +4165,10 @@ mod tests {
             .unwrap();
 
         sqlx::raw_sql(include_str!("../../migrations/0010_sync_tombstones.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(include_str!("../../migrations/0011_capture_sources.sql"))
             .execute(&pool)
             .await
             .unwrap();

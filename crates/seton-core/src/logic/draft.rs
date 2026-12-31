@@ -156,8 +156,7 @@ impl DraftModel {
     }
 
     /// Mirrors Seton's `attemptSave` decision tree:
-    /// - Empty body + any image context -> `Warn`
-    /// - Empty body + other contexts -> `ClearEditor`
+    /// - Empty body + tags only -> `ClearEditor`
     /// - Empty body + no contexts -> `NoOp`
     /// - Loaded note unchanged -> `ClearEditor`
     /// - Otherwise -> `Save(SaveNoteInput)`
@@ -173,10 +172,7 @@ impl DraftModel {
 
     fn decide_save_inner(&self, clear_when_done: bool) -> SaveDecision {
         let trimmed_body = self.body.trim();
-        if trimmed_body.is_empty() {
-            if self.contexts.iter().any(DraftCaptureContext::is_image) {
-                return SaveDecision::Warn("add text before saving image context".into());
-            }
+        if trimmed_body.is_empty() && self.contexts.iter().all(|ctx| ctx.text_label().is_some()) {
             if clear_when_done && !self.contexts.is_empty() {
                 return SaveDecision::ClearEditor;
             }
@@ -270,15 +266,14 @@ mod tests {
     use crate::logic::contexts::DraftImage;
 
     #[test]
-    fn empty_body_with_image_warns_user() {
+    fn empty_body_with_image_saves() {
         let mut draft = DraftModel::default();
-        draft.contexts.push(DraftCaptureContext::Image(DraftImage::File {
-            source_path: "/tmp/a.png".into(),
-        }));
-        assert_eq!(
-            draft.decide_save(),
-            SaveDecision::Warn("add text before saving image context".into())
-        );
+        draft
+            .contexts
+            .push(DraftCaptureContext::Image(DraftImage::File {
+                source_path: "/tmp/a.png".into(),
+            }));
+        assert!(matches!(draft.decide_save(), SaveDecision::Save(_)));
     }
 
     #[test]
@@ -381,6 +376,9 @@ mod tests {
             text_value: Some(label.into()),
             url_value: None,
             display_label: None,
+            source_uri: None,
+            media_artist: None,
+            media_position_ms: None,
             quote: None,
             url_title_status: None,
             url_title_error: None,
