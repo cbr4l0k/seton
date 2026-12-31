@@ -40,13 +40,14 @@ class ShareCaptureActivityTest {
         assertTrue(info.exported)
         assertTrue((info.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS) != 0)
 
-        // image/* is reserved for #84 and must not be claimed by text/plain filter yet.
         val imageSend = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"
             addCategory(Intent.CATEGORY_DEFAULT)
             setPackage(app.packageName)
         }
-        assertNull(pm.resolveActivity(imageSend, 0))
+        assertEquals(info.name, pm.resolveActivity(imageSend, 0)?.activityInfo?.name)
+        imageSend.action = Intent.ACTION_SEND_MULTIPLE
+        assertEquals(info.name, pm.resolveActivity(imageSend, 0)?.activityInfo?.name)
     }
 
     @Test
