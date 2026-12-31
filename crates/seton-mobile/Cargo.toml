@@ -1,0 +1,25 @@
+[package]
+name = "seton-mobile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+seton-core = { path = "../seton-core", default-features = false }
+thiserror.workspace = true
+uniffi = "0.33"
+
+[dev-dependencies]
+tempfile.workspace = true
+futures-lite = "2"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]

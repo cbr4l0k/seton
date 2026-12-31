@@ -205,6 +205,19 @@ impl Core {
             .map_err(|err| CoreError::Runtime(format!("core task join error: {err}")))?
     }
 
+    pub async fn list_recent_notes(&self, limit: u32) -> CoreResult<Vec<RecentNote>> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.list_recent_notes(limit.into()).await })
+            .await
+    }
+
+    /// Includes tombstones, unlike the live workspace queries.
+    pub async fn get_note_for_sync(&self, id: String) -> CoreResult<Option<crate::SyncNote>> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.get_note_for_sync(&id).await })
+            .await
+    }
+
     pub async fn bootstrap_workspace(&self) -> CoreResult<WorkspaceBootstrap> {
         let repo = self.inner.repository.clone();
         self.run_on_tokio(async move {
