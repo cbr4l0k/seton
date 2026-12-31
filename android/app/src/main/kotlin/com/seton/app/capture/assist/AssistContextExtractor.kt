@@ -3,6 +3,7 @@ package com.seton.app.capture.assist
 import android.app.assist.AssistContent
 import android.app.assist.AssistStructure
 import android.view.View
+import com.seton.app.capture.media.CorrelatedMediaContext
 import com.seton.app.capture.ocr.OcrResult
 
 data class AssistNodeSummary(
@@ -22,6 +23,7 @@ data class AssistCaptureResult(
     val nodes: List<AssistNodeSummary>,
     val needsScreenshotOcrFallback: Boolean,
     val screenshotOcr: OcrResult? = null,
+    val mediaContext: CorrelatedMediaContext? = null,
 ) {
     val selectedSubstring = nodes.firstNotNullOfOrNull { it.selectedSubstring }
 }
