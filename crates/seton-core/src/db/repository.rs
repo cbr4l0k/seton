@@ -26,7 +26,7 @@ use crate::paths::AppPaths;
 use crate::url_titles::fetcher::{HttpUrlTitleFetcher, UrlTitleFetchResult, UrlTitleFetcher};
 
 const CALENDAR_COUNT_CANDIDATES_SQL: &str = "SELECT created_at
- FROM notes
+ FROM live_notes AS notes
  WHERE (CASE
             WHEN created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
             THEN unixepoch(UPPER(created_at))
@@ -37,7 +37,7 @@ const CALENDAR_COUNT_CANDIDATES_SQL: &str = "SELECT created_at
         END) < ?2";
 
 const CALENDAR_DAY_CANDIDATES_SQL: &str = "SELECT id, created_at
- FROM notes
+ FROM live_notes AS notes
  WHERE (CASE
             WHEN created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
             THEN unixepoch(UPPER(created_at))
@@ -60,6 +60,18 @@ pub struct SaveNoteInput {
     pub body: String,
     pub capture_contexts: Vec<CaptureContextInput>,
     pub known_tags: Option<Vec<String>>,
+}
+
+/// Replicated note fields. Local open history and analysis state stay on device.
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow)]
+pub struct SyncNote {
+    pub id: String,
+    pub body: String,
+    pub content_hash: String,
+    pub reviewed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub deleted_at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,9 +120,11 @@ impl NoteRepository {
     }
 
     pub async fn count_unreviewed_notes(&self) -> CoreResult<u32> {
-        let total: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notes WHERE reviewed_at IS NULL")
-            .fetch_one(&self.pool)
-            .await?;
+        let total: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM live_notes AS notes WHERE reviewed_at IS NULL",
+        )
+        .fetch_one(&self.pool)
+        .await?;
         Ok(u32::try_from(total).unwrap_or(u32::MAX))
     }
 
@@ -141,15 +155,19 @@ impl NoteRepository {
         let now = now_timestamp();
 
         let mut tx = self.begin_immediate().await?;
-        let existing_note: Option<(String, Option<String>)> =
-            sqlx::query_as("SELECT body, reviewed_at FROM notes WHERE id = ?")
-                .bind(&note_id)
-                .fetch_optional(&mut *tx)
-                .await?;
+        let existing_note: Option<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT body, reviewed_at, deleted_at IS NOT NULL FROM notes WHERE id = ?",
+        )
+        .bind(&note_id)
+        .fetch_optional(&mut *tx)
+        .await?;
 
+        if matches!(existing_note, Some((_, _, true))) {
+            return Err(CoreError::NotFound("note was deleted".into()));
+        }
         let mut effective_contexts = input.capture_contexts.clone();
-        let existing_state = if let Some((existing_body, existing_reviewed_at)) = existing_note {
-            let existing_contexts = load_note_capture_contexts_with(&mut *tx, &note_id).await?;
+        let mut existing_contexts = load_note_capture_contexts_with(&mut *tx, &note_id).await?;
+        let existing_state = if let Some((existing_body, existing_reviewed_at, _)) = existing_note {
             let existing_non_text_sig = non_text_content_signature(&existing_contexts);
 
             if let Some(known_tags) = &input.known_tags {
@@ -187,7 +205,18 @@ impl NoteRepository {
         };
 
         let mut persisted_contexts = Vec::with_capacity(effective_contexts.len());
+        let mut retained = HashSet::new();
         for context in &effective_contexts {
+            // Consume each match once, even for duplicate URLs or tags.
+            if let Some(index) = existing_contexts
+                .iter()
+                .position(|old| matches_input(&self.paths, old, context))
+            {
+                let old = existing_contexts.swap_remove(index);
+                retained.insert(old.id.clone());
+                persisted_contexts.push(old);
+                continue;
+            }
             persisted_contexts
                 .push(persist_capture_context(&self.paths, &mut tx, &note_id, context).await?);
         }
@@ -217,10 +246,12 @@ impl NoteRepository {
             .execute(&mut *tx)
             .await?;
 
-            sqlx::query("DELETE FROM capture_contexts WHERE note_id = ?")
-                .bind(&note_id)
-                .execute(&mut *tx)
-                .await?;
+            for removed in existing_contexts {
+                sqlx::query("DELETE FROM capture_contexts WHERE id = ?")
+                    .bind(removed.id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
         } else {
             sqlx::query(
                 "INSERT INTO notes (
@@ -238,11 +269,31 @@ impl NoteRepository {
 
         let mut urls_to_enqueue = BTreeSet::new();
 
-        for persisted in &persisted_contexts {
+        for (position, persisted) in persisted_contexts.iter().enumerate() {
+            let position = position as i64;
+            if matches!(persisted.kind, CaptureContextKind::Url)
+                && matches!(
+                    persisted.url_title_status.as_deref(),
+                    Some("pending") | Some("failed")
+                )
+                && let Some(url) = persisted.url_value.clone()
+                && (url.starts_with("http://") || url.starts_with("https://"))
+            {
+                urls_to_enqueue.insert(url);
+            }
+
+            if retained.contains(&persisted.id) {
+                sqlx::query("UPDATE capture_contexts SET sort_order = ?1 WHERE id = ?2 AND sort_order IS NOT ?1")
+                    .bind(position)
+                    .bind(&persisted.id)
+                    .execute(&mut *tx)
+                    .await?;
+                continue;
+            }
             sqlx::query(
                 "INSERT INTO capture_contexts (
-                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, created_at, updated_at
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, created_at, updated_at, sort_order
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&persisted.id)
             .bind(&persisted.note_id)
@@ -259,19 +310,9 @@ impl NoteRepository {
             .bind(persisted.quote.as_deref())
             .bind(&persisted.created_at)
             .bind(&persisted.updated_at)
+            .bind(position)
             .execute(&mut *tx)
             .await?;
-
-            if matches!(persisted.kind, CaptureContextKind::Url)
-                && matches!(
-                    persisted.url_title_status.as_deref(),
-                    Some("pending") | Some("failed")
-                )
-                && let Some(url) = persisted.url_value.clone()
-                && (url.starts_with("http://") || url.starts_with("https://"))
-            {
-                urls_to_enqueue.insert(url);
-            }
         }
 
         for url in urls_to_enqueue {
@@ -290,7 +331,7 @@ impl NoteRepository {
     pub async fn get_note(&self, note_id: &str) -> CoreResult<Option<NoteDetail>> {
         let note = sqlx::query_as::<_, NoteRow>(
             "SELECT id, body, content_hash, reviewed_at, last_opened_at, created_at, updated_at
-             FROM notes WHERE id = ?",
+             FROM live_notes AS notes WHERE id = ?",
         )
         .bind(note_id)
         .fetch_optional(&self.pool)
@@ -317,12 +358,13 @@ impl NoteRepository {
     pub async fn set_note_reviewed(&self, note_id: &str, reviewed: bool) -> CoreResult<NoteDetail> {
         let reviewed_at = reviewed.then(now_timestamp);
 
-        let updated = sqlx::query("UPDATE notes SET reviewed_at = ? WHERE id = ?")
-            .bind(reviewed_at.as_deref())
-            .bind(note_id)
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
+        let updated =
+            sqlx::query("UPDATE notes SET reviewed_at = ? WHERE id = ? AND deleted_at IS NULL")
+                .bind(reviewed_at.as_deref())
+                .bind(note_id)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
 
         if updated == 0 {
             return Err(CoreError::NotFound(format!("note not found: {note_id}")));
@@ -352,13 +394,13 @@ impl NoteRepository {
 
         let mut tx = self.pool.begin().await?;
 
-        let count_sql = format!("SELECT COUNT(*) FROM notes {where_clause}");
+        let count_sql = format!("SELECT COUNT(*) FROM live_notes AS notes {where_clause}");
         let total_i64: i64 = sqlx::query_scalar(&count_sql).fetch_one(&mut *tx).await?;
         let total = u32::try_from(total_i64).unwrap_or(u32::MAX);
 
         let rows_sql = format!(
             "SELECT id, body, last_opened_at, created_at, updated_at, reviewed_at
-             FROM notes
+             FROM live_notes AS notes
              {where_clause}
              ORDER BY created_at DESC, id DESC
              LIMIT ? OFFSET ?"
@@ -416,7 +458,7 @@ impl NoteRepository {
 
         let mut tx = self.begin_immediate().await?;
         let note_row: Option<(String, String)> =
-            sqlx::query_as("SELECT body, updated_at FROM notes WHERE id = ?")
+            sqlx::query_as("SELECT body, updated_at FROM live_notes AS notes WHERE id = ?")
                 .bind(note_id)
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -489,7 +531,7 @@ impl NoteRepository {
 
             upsert_note_search_index(&mut tx, note_id, &body).await?;
         } else if mark_reviewed {
-            sqlx::query("UPDATE notes SET reviewed_at = ? WHERE id = ?")
+            sqlx::query("UPDATE notes SET reviewed_at = ? WHERE id = ? AND deleted_at IS NULL")
                 .bind(&now)
                 .bind(note_id)
                 .execute(&mut *tx)
@@ -506,7 +548,7 @@ impl NoteRepository {
     pub async fn open_note(&self, note_id: &str) -> CoreResult<NoteDetail> {
         let now = now_timestamp();
 
-        sqlx::query("UPDATE notes SET last_opened_at = ?, updated_at = updated_at WHERE id = ?")
+        sqlx::query("UPDATE notes SET last_opened_at = ?, updated_at = updated_at WHERE id = ? AND deleted_at IS NULL")
             .bind(&now)
             .bind(note_id)
             .execute(&self.pool)
@@ -520,7 +562,7 @@ impl NoteRepository {
     pub async fn list_recent_notes(&self, limit: i64) -> CoreResult<Vec<RecentNote>> {
         let rows = sqlx::query_as::<_, RecentNoteRow>(
             "SELECT id, body, last_opened_at, created_at, updated_at, reviewed_at
-             FROM notes
+             FROM live_notes AS notes
              ORDER BY COALESCE(last_opened_at, updated_at) DESC, updated_at DESC
              LIMIT ?",
         )
@@ -548,15 +590,52 @@ impl NoteRepository {
             .collect())
     }
 
+    /// Includes deleted notes, which are excluded from all desktop reads.
+    pub async fn get_note_for_sync(&self, id: &str) -> CoreResult<Option<SyncNote>> {
+        Ok(sqlx::query_as(
+            "SELECT id, body, content_hash, reviewed_at, created_at, updated_at, deleted_at
+             FROM notes WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Apply a conflict-resolved note row. Contexts sync separately. A deletion
+    /// is terminal for this ID, even if a stale live row arrives afterwards.
+    pub async fn apply_remote_note(&self, note: &SyncNote) -> CoreResult<()> {
+        let mut tx = self.begin_immediate().await?;
+        let result = sqlx::query(
+            "INSERT INTO notes
+                (id, body, content_hash, analysis_status, reviewed_at, created_at, updated_at, deleted_at)
+             VALUES (?, ?, ?, 'not_requested', ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+                body = excluded.body, content_hash = excluded.content_hash,
+                reviewed_at = excluded.reviewed_at, created_at = excluded.created_at,
+                updated_at = excluded.updated_at, deleted_at = excluded.deleted_at
+             WHERE notes.deleted_at IS NULL",
+        )
+        .bind(&note.id)
+        .bind(&note.body)
+        .bind(&note.content_hash)
+        .bind(&note.reviewed_at)
+        .bind(&note.created_at)
+        .bind(&note.updated_at)
+        .bind(&note.deleted_at)
+        .execute(&mut *tx)
+        .await?;
+        if result.rows_affected() != 0 && note.deleted_at.is_none() {
+            upsert_note_search_index(&mut tx, &note.id, &note.body).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn delete_note(&self, note_id: &str) -> CoreResult<()> {
         let mut tx = self.begin_immediate().await?;
 
-        sqlx::query("DELETE FROM note_search WHERE note_id = ?")
-            .bind(note_id)
-            .execute(&mut *tx)
-            .await?;
-
-        sqlx::query("DELETE FROM notes WHERE id = ?")
+        sqlx::query("UPDATE notes SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL")
+            .bind(now_timestamp())
             .bind(note_id)
             .execute(&mut *tx)
             .await?;
@@ -583,7 +662,7 @@ impl NoteRepository {
                 notes.reviewed_at,
                 highlight(note_search, 2, ?, ?) AS highlighted_tags
              FROM note_search
-             JOIN notes ON notes.id = note_search.note_id
+             JOIN live_notes AS notes ON notes.id = note_search.note_id
              WHERE note_search MATCH ?
              ORDER BY bm25(note_search), COALESCE(notes.last_opened_at, notes.updated_at) DESC, notes.id ASC
              LIMIT ?",
@@ -664,7 +743,7 @@ impl NoteRepository {
                 COALESCE(NULLIF(snippet(note_search, 1, '', '', '…', 20), ''), '') AS preview,
                 notes.updated_at
              FROM note_search
-             JOIN notes ON notes.id = note_search.note_id
+             JOIN live_notes AS notes ON notes.id = note_search.note_id
              WHERE note_search MATCH ?
              ORDER BY bm25(note_search), COALESCE(notes.last_opened_at, notes.updated_at) DESC
              LIMIT ?",
@@ -762,7 +841,7 @@ impl NoteRepository {
     pub async fn upsert_note_memory(&self, state: &MemoryState) -> CoreResult<()> {
         sqlx::query(
             "INSERT INTO note_memory (note_id, stability_days, difficulty, reps, last_reviewed_at, due_at)
-             VALUES (?, ?, ?, ?, ?, ?)
+             SELECT id, ?, ?, ?, ?, ? FROM live_notes WHERE id = ?
              ON CONFLICT(note_id) DO UPDATE SET
                  stability_days = excluded.stability_days,
                  difficulty = excluded.difficulty,
@@ -770,12 +849,12 @@ impl NoteRepository {
                  last_reviewed_at = excluded.last_reviewed_at,
                  due_at = excluded.due_at",
         )
-        .bind(&state.note_id)
         .bind(state.stability_days)
         .bind(state.difficulty)
         .bind(state.reps)
         .bind(&state.last_reviewed_at)
         .bind(&state.due_at)
+        .bind(&state.note_id)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -837,7 +916,7 @@ impl NoteRepository {
         for id in note_ids {
             sep.push_bind(id);
         }
-        sep.push_unseparated(") ORDER BY created_at ASC");
+        sep.push_unseparated(") ORDER BY sort_order NULLS LAST, created_at ASC");
 
         let rows: Vec<(String, Option<String>)> =
             qb.build_query_as().fetch_all(&self.pool).await?;
@@ -877,7 +956,7 @@ impl NoteRepository {
                 notes.created_at,
                 notes.updated_at,
                 notes.reviewed_at
-             FROM notes
+             FROM live_notes AS notes
              JOIN capture_contexts ON capture_contexts.note_id = notes.id
              LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
              WHERE capture_contexts.context_type = 'text'
@@ -1020,7 +1099,7 @@ impl NoteRepository {
         for chunk in selected_ids.chunks(500) {
             let mut query = QueryBuilder::<Sqlite>::new(
                 "SELECT id, body, last_opened_at, created_at, updated_at, reviewed_at
-                 FROM notes
+                 FROM live_notes AS notes
                  WHERE id IN (",
             );
             {
@@ -1287,7 +1366,7 @@ impl NoteRepository {
 
         let affected_notes: Vec<(String, String)> = sqlx::query_as(
             "SELECT notes.id, notes.body
-             FROM notes
+             FROM live_notes AS notes
              JOIN capture_contexts ON capture_contexts.note_id = notes.id
              WHERE capture_contexts.text_context_id = ?
              GROUP BY notes.id, notes.body",
@@ -1332,7 +1411,7 @@ impl NoteRepository {
         if let Some((target_id, target_label)) = existing_target {
             let affected_notes: Vec<(String, String)> = sqlx::query_as(
                 "SELECT DISTINCT notes.id, notes.body
-                 FROM notes
+                 FROM live_notes AS notes
                  JOIN capture_contexts ON capture_contexts.note_id = notes.id
                  WHERE capture_contexts.text_context_id = ?",
             )
@@ -1390,7 +1469,7 @@ impl NoteRepository {
 
         let affected_notes: Vec<(String, String)> = sqlx::query_as(
             "SELECT DISTINCT notes.id, notes.body
-             FROM notes
+             FROM live_notes AS notes
              JOIN capture_contexts ON capture_contexts.note_id = notes.id
              WHERE capture_contexts.text_context_id = ?",
         )
@@ -1474,7 +1553,7 @@ impl NoteRepository {
 
         let affected_notes: Vec<(String, String)> = sqlx::query_as(
             "SELECT notes.id, notes.body
-             FROM notes
+             FROM live_notes AS notes
              JOIN capture_contexts ON capture_contexts.note_id = notes.id
              WHERE capture_contexts.context_type = 'url'
                AND capture_contexts.url_value = ?
@@ -1532,7 +1611,8 @@ impl NoteRepository {
             ));
         }
 
-        let mut query = QueryBuilder::<Sqlite>::new("SELECT id, body FROM notes WHERE id IN (");
+        let mut query =
+            QueryBuilder::<Sqlite>::new("SELECT id, body FROM live_notes AS notes WHERE id IN (");
         let mut separated = query.separated(", ");
 
         for note_id in note_ids {
@@ -1566,7 +1646,7 @@ impl NoteRepository {
                  FROM capture_contexts
                  LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
                  WHERE note_id = ?
-                 ORDER BY capture_contexts.created_at ASC, capture_contexts.id ASC",
+                 ORDER BY capture_contexts.sort_order NULLS LAST, capture_contexts.created_at ASC, capture_contexts.id ASC",
             )
             .bind(&row.id)
             .fetch_all(&self.pool)
@@ -1586,7 +1666,7 @@ impl NoteRepository {
              FROM capture_contexts
              LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
              WHERE context_type = 'text'
-             ORDER BY capture_contexts.created_at ASC, capture_contexts.id ASC",
+             ORDER BY capture_contexts.sort_order NULLS LAST, capture_contexts.created_at ASC, capture_contexts.id ASC",
         )
         .fetch_all(&self.pool)
         .await?)
@@ -1816,7 +1896,7 @@ where
          FROM capture_contexts
          LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
          WHERE note_id = ?
-         ORDER BY capture_contexts.created_at ASC, capture_contexts.id ASC",
+         ORDER BY capture_contexts.sort_order NULLS LAST, capture_contexts.created_at ASC, capture_contexts.id ASC",
     )
     .bind(note_id)
     .fetch_all(executor)
@@ -2012,7 +2092,7 @@ async fn searchable_tag_text(
          LEFT JOIN text_contexts ON text_contexts.id = capture_contexts.text_context_id
          WHERE capture_contexts.note_id = ?
            AND capture_contexts.context_type IN ('text', 'url')
-         ORDER BY capture_contexts.created_at ASC, capture_contexts.id ASC",
+         ORDER BY capture_contexts.sort_order NULLS LAST, capture_contexts.created_at ASC, capture_contexts.id ASC",
     )
     .bind(note_id)
     .fetch_all(&mut *connection)
@@ -2064,6 +2144,45 @@ fn parse_highlighted_tags(value: &str) -> Vec<MatchedTag> {
             })
         })
         .collect()
+}
+
+fn matches_input(paths: &AppPaths, old: &CaptureContext, input: &CaptureContextInput) -> bool {
+    match input {
+        CaptureContextInput::Text { text } => {
+            old.kind == CaptureContextKind::Text
+                && old
+                    .text_value
+                    .as_deref()
+                    .is_some_and(|label| label.trim().to_lowercase() == text.trim().to_lowercase())
+        }
+        CaptureContextInput::Url {
+            url,
+            display_label,
+            quote,
+        } => {
+            old.url_value.as_deref() == Some(url.trim())
+                && old.quote.as_deref() == quote.as_deref().map(str::trim).filter(|q| !q.is_empty())
+                && display_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none_or(|label| old.display_label.as_deref() == Some(label))
+        }
+        CaptureContextInput::ImageFile { source_path } => {
+            old.source_path.as_ref() == Some(source_path)
+                || old.managed_path.as_ref() == Some(source_path)
+        }
+        CaptureContextInput::ImageManaged { managed_path } => {
+            validate_managed_image_path(paths, managed_path).is_ok_and(|path| {
+                old.managed_path.as_deref().map(Path::new) == Some(path.as_path())
+            })
+        }
+        CaptureContextInput::ImagePasted { bytes, .. } => old
+            .managed_path
+            .as_ref()
+            .and_then(|path| validate_managed_image_path(paths, path).ok())
+            .is_some_and(|path| std::fs::read(path).is_ok_and(|stored| stored == bytes.as_ref())),
+    }
 }
 
 async fn persist_capture_context(
@@ -2634,6 +2753,155 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn deleted_notes_are_visible_only_to_sync() {
+        let repo = test_repo().await;
+        seed_note_at(&repo, "n", "needle", "2026-04-01T10:00:00Z", &["rust"]).await;
+        let live = repo.get_note_for_sync("n").await.unwrap().unwrap();
+        assert_eq!(repo.search_notes("needle", 5).await.unwrap().len(), 1);
+        repo.delete_note("n").await.unwrap();
+        let deleted = repo.get_note_for_sync("n").await.unwrap().unwrap();
+        assert!(deleted.deleted_at.is_some());
+        repo.delete_note("n").await.unwrap();
+        assert!(matches!(
+            repo.save_note(SaveNoteInput {
+                note_id: Some("n".into()),
+                body: "stale".into(),
+                capture_contexts: vec![],
+                known_tags: None
+            })
+            .await,
+            Err(CoreError::NotFound(_))
+        ));
+        repo.apply_remote_note(&live).await.unwrap();
+        assert_eq!(repo.get_note_for_sync("n").await.unwrap().unwrap(), deleted);
+        assert!(repo.get_note("n").await.unwrap().is_none());
+        assert!(repo.list_recent_notes(10).await.unwrap().is_empty());
+        assert_eq!(repo.count_unreviewed_notes().await.unwrap(), 0);
+        assert_eq!(
+            repo.list_notes_by_review(None, 10, 0).await.unwrap().total,
+            0
+        );
+        assert!(
+            repo.list_notes_by_text_contexts(&["rust".into()], 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let date = NaiveDate::from_ymd_opt(2026, 4, 1).unwrap();
+        assert!(
+            repo.count_notes_by_day(date, date, &Utc)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert!(repo.search_notes("needle", 5).await.unwrap().is_empty());
+        let indexed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM note_search")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+        assert_eq!(indexed, 0);
+        let removed: String = sqlx::query_scalar(
+            "SELECT deleted_at FROM sync_tombstones WHERE entity_type = 'capture_context'",
+        )
+        .fetch_one(repo.pool())
+        .await
+        .unwrap();
+        assert_eq!(Some(removed), deleted.deleted_at);
+    }
+
+    #[tokio::test]
+    async fn remote_note_preserves_instants_on_insert_update_and_delete() {
+        let repo = test_repo().await;
+        let mut note = super::SyncNote {
+            id: "remote".into(),
+            body: "before".into(),
+            content_hash: "original".into(),
+            reviewed_at: None,
+            created_at: "2020-01-01T09:00:00+03:00".into(),
+            updated_at: "2021-01-01T06:00:00.123456Z".into(),
+            deleted_at: None,
+        };
+        repo.apply_remote_note(&note).await.unwrap();
+        assert_eq!(
+            repo.get_note_for_sync("remote").await.unwrap().unwrap(),
+            note
+        );
+        note.body = "after".into();
+        note.content_hash = "changed".into();
+        note.updated_at = "2022-01-01T06:00:00Z".into();
+        repo.apply_remote_note(&note).await.unwrap();
+        assert_eq!(
+            repo.get_note_for_sync("remote").await.unwrap().unwrap(),
+            note
+        );
+        assert!(repo.search_notes("before", 5).await.unwrap().is_empty());
+        assert_eq!(repo.search_notes("after", 5).await.unwrap().len(), 1);
+        note.deleted_at = Some("2023-01-01T06:00:00Z".into());
+        repo.apply_remote_note(&note).await.unwrap();
+        assert_eq!(
+            repo.get_note_for_sync("remote").await.unwrap().unwrap(),
+            note
+        );
+        assert!(repo.search_notes("after", 5).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn edits_retain_matching_contexts_once_and_tombstone_only_removals() {
+        let repo = test_repo().await;
+        let link = CaptureContextInput::Url {
+            url: "https://example.org".into(),
+            display_label: Some("Source".into()),
+            quote: Some("A passage".into()),
+        };
+        let mut input = SaveNoteInput {
+            note_id: Some("edit".into()),
+            body: "first".into(),
+            capture_contexts: vec![
+                CaptureContextInput::Text {
+                    text: "remove".into(),
+                },
+                CaptureContextInput::Text {
+                    text: "Keep".into(),
+                },
+                link.clone(),
+                link,
+                CaptureContextInput::ImagePasted {
+                    bytes: Arc::from(&b"image"[..]),
+                    mime_type: "image/png".into(),
+                    file_name: None,
+                },
+            ],
+            known_tags: None,
+        };
+        let before = repo.save_note(input.clone()).await.unwrap();
+        input.body = "second".into();
+        input.capture_contexts.remove(0);
+        input.capture_contexts.reverse();
+        let after = repo.save_note(input).await.unwrap();
+        assert_eq!(after.capture_contexts.len(), 4);
+        for ctx in &after.capture_contexts {
+            assert!(uuid::Uuid::parse_str(&ctx.id).is_ok());
+            assert!(before.capture_contexts.contains(ctx));
+        }
+        let removed: Vec<String> = sqlx::query_scalar("SELECT entity_id FROM sync_tombstones")
+            .fetch_all(repo.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            removed,
+            vec![
+                before
+                    .capture_contexts
+                    .iter()
+                    .find(|c| c.text_value.as_deref() == Some("remove"))
+                    .unwrap()
+                    .id
+                    .clone()
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn saves_note_with_text_and_url_contexts() {
         let repo = test_repo().await;
         let saved = repo
@@ -2922,6 +3190,7 @@ mod tests {
             .await
             .unwrap();
 
+        assert_eq!(first.capture_contexts[0].id, second.capture_contexts[0].id);
         assert_eq!(
             second.capture_contexts[0].managed_path(),
             Some(managed.as_str())
@@ -3630,6 +3899,15 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+
+        sqlx::raw_sql(include_str!("../../migrations/0010_sync_tombstones.sql"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT capture_contexts.id FROM capture_contexts JOIN live_notes ON live_notes.id = capture_contexts.note_id ORDER BY capture_contexts.id"
+        ).fetch_all(&pool).await.unwrap();
+        assert_eq!(ids, ["cc1", "cc2", "cc3", "cc4"]);
 
         let rows: Vec<(String, Option<String>)> =
             sqlx::query_as("SELECT id, reviewed_at FROM notes ORDER BY id ASC")
