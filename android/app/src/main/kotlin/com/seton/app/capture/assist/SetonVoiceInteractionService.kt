@@ -11,6 +11,8 @@ import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
+import com.seton.app.capture.media.MediaContextExtractor
+import com.seton.app.capture.media.MediaUrlCorrelator
 import com.seton.app.capture.ocr.OnDeviceOcrEngine
 import com.seton.app.capture.ocr.TesseractOcrEngine
 import kotlinx.coroutines.Dispatchers
@@ -68,12 +70,21 @@ open class SetonVoiceInteractionSession internal constructor(
         if (!state.isFocused) return
         lifecycle.handleAssist(id) {
             withContext(Dispatchers.IO) {
-                try {
+                val capture = try {
                     AssistContextExtractor.extract(state.assistStructure, state.assistContent)
                 } catch (_: RuntimeException) {
                     // A remote activity can disappear during lazy structure loading.
                     AssistContextExtractor.extract(null, state.assistContent)
                 }
+                val sessions = try {
+                    MediaContextExtractor.extract(context, capture.packageName)
+                } catch (_: SecurityException) {
+                    // Access can be revoked while reading controller metadata.
+                    emptyList()
+                }
+                capture.copy(
+                    mediaContext = MediaUrlCorrelator.correlate(capture.webUri, capture.packageName, sessions),
+                )
             }
         }
     }
