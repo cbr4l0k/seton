@@ -1226,6 +1226,9 @@ impl CaptureView {
                     armed,
                     cx,
                 )),
+                DraftCaptureContext::Source(_) => {
+                    links.push(div().child(item.summary_label()).into_any_element());
+                }
                 DraftCaptureContext::Image(image) => {
                     stamps.push(self.render_stamp(t, ix, image, armed, cx));
                 }

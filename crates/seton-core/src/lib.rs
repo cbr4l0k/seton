@@ -14,7 +14,7 @@ pub mod url_titles;
 pub use active_context::{ActiveContext, ActiveContextKind, detect_active_context};
 pub use capture_state::{CaptureState, PendingLink};
 pub use db::repository::{NoteRepository, ProcessedUrlTitleJob, SaveNoteInput, SyncNote};
-pub use domain::capture_context::{CaptureContext, CaptureContextInput, CaptureContextKind};
+pub use domain::capture_context::{CaptureContext, CaptureContextInput, CaptureContextKind, SourceCapture};
 pub use domain::note::{
     DayCounts, DayNotes, EditableTextContext, HighlightedText, KnownTextContext, MatchedTag,
     NoteDetail, NoteSearchResult, RecentNote, ReviewNotes, TextContextRelationship,
