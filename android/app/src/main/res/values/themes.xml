@@ -3,4 +3,11 @@
     <style name="Theme.Seton" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#F3F4F1</item>
     </style>
+
+    <style name="Theme.Seton.ShareOverlay" parent="Theme.Seton">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:backgroundDimEnabled">true</item>
+    </style>
 </resources>
