@@ -8,6 +8,7 @@ lifecycle = "2.10.0"
 navigation = "2.9.8"
 coroutines = "1.10.2"
 jna = "5.19.1"
+tesseract4android = "4.9.0"
 junit = "4.13.2"
 androidxTestCore = "1.7.0"
 androidxTestJunit = "1.3.0"
@@ -24,6 +25,7 @@ compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
 compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
+tesseract4android = { module = "cz.adaptech.tesseract4android:tesseract4android", version.ref = "tesseract4android" }
 kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 junit = { module = "junit:junit", version.ref = "junit" }

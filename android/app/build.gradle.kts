@@ -628,6 +628,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     // UniFFI's Kotlin bindings call Rust through JNA; the AAR carries its native libraries.
     implementation(libs.jna) { artifact { type = "aar" } }
+    // 100% FOSS offline OCR (Apache 2.0, wraps Tesseract + Leptonica; no Google ML Kit).
+    implementation(libs.tesseract4android)
 
     debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(platform(libs.compose.bom))
