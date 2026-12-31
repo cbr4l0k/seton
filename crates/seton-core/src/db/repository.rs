@@ -23,7 +23,9 @@ use crate::logic::highlight::{
     strip_highlight_sentinels,
 };
 use crate::paths::AppPaths;
-use crate::url_titles::fetcher::{HttpUrlTitleFetcher, UrlTitleFetchResult, UrlTitleFetcher};
+#[cfg(feature = "url-title-worker")]
+use crate::url_titles::fetcher::HttpUrlTitleFetcher;
+use crate::url_titles::fetcher::{UrlTitleFetchResult, UrlTitleFetcher};
 
 const CALENDAR_COUNT_CANDIDATES_SQL: &str = "SELECT created_at
  FROM notes
@@ -51,7 +53,7 @@ const CALENDAR_DAY_CANDIDATES_SQL: &str = "SELECT id, created_at
 pub struct NoteRepository {
     pool: SqlitePool,
     paths: AppPaths,
-    url_title_fetcher: Arc<dyn UrlTitleFetcher>,
+    url_title_fetcher: Option<Arc<dyn UrlTitleFetcher>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,7 +73,14 @@ pub struct ProcessedUrlTitleJob {
 
 impl NoteRepository {
     pub fn new(pool: SqlitePool, paths: AppPaths) -> Self {
-        Self::new_with_url_title_fetcher(pool, paths, Arc::new(HttpUrlTitleFetcher::default()))
+        Self {
+            pool,
+            paths,
+            #[cfg(feature = "url-title-worker")]
+            url_title_fetcher: Some(Arc::new(HttpUrlTitleFetcher::default())),
+            #[cfg(not(feature = "url-title-worker"))]
+            url_title_fetcher: None,
+        }
     }
 
     pub fn new_with_url_title_fetcher(
@@ -82,7 +91,7 @@ impl NoteRepository {
         Self {
             pool,
             paths,
-            url_title_fetcher,
+            url_title_fetcher: Some(url_title_fetcher),
         }
     }
 
@@ -1429,6 +1438,9 @@ impl NoteRepository {
     /// Picks and processes the oldest pending URL title job.
     /// Returns `Ok(Some(ProcessedUrlTitleJob))` when a job was processed, or `Ok(None)` when idle.
     pub async fn process_next_url_title_job(&self) -> CoreResult<Option<ProcessedUrlTitleJob>> {
+        let Some(fetcher) = self.url_title_fetcher.as_deref() else {
+            return Ok(None);
+        };
         let mut tx = self.begin_immediate().await?;
         let job_url: Option<String> = sqlx::query_scalar(
             "SELECT url
@@ -1462,7 +1474,7 @@ impl NoteRepository {
         .await?;
         tx.commit().await?;
 
-        let metadata = fetch_url_metadata(&*self.url_title_fetcher, &url).await;
+        let metadata = fetch_url_metadata(fetcher, &url).await;
         let mut tx = self.begin_immediate().await?;
         apply_url_metadata_to_existing_contexts(&mut tx, &url, &metadata).await?;
         let job_status = if metadata.status == UrlTitleStatus::Failed {
