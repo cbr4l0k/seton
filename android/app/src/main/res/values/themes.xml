@@ -8,6 +8,7 @@
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowContentOverlay">@null</item>
-        <item name="android:backgroundDimEnabled">true</item>
+        <!-- The sheet draws its own scrim, as the assistant has no theme to dim with. -->
+        <item name="android:backgroundDimEnabled">false</item>
     </style>
 </resources>

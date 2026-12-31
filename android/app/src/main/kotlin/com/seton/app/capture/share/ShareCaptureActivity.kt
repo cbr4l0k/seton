@@ -1,12 +1,24 @@
 package com.seton.app.capture.share
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.seton.app.capture.ocr.OnDeviceOcrEngine
 import com.seton.app.capture.ocr.TesseractOcrEngine
+import com.seton.app.ui.SetonTheme
+import com.seton.app.ui.capture.QuickCaptureSheet
+import com.seton.app.ui.capture.toDraft
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -22,11 +34,14 @@ import kotlinx.coroutines.flow.asStateFlow
 class ShareCaptureActivity : ComponentActivity() {
     private val _captureState = MutableStateFlow<ShareCaptureState>(ShareCaptureState.Unsupported)
 
-    /** Observable state for Quick-Capture UI (#73). */
+    /** What the Quick-Capture sheet shows. */
     val captureState: StateFlow<ShareCaptureState> = _captureState.asStateFlow()
 
     internal var engineFactory: () -> OnDeviceOcrEngine = { TesseractOcrEngine(applicationContext) }
     private var imageJob: Job? = null
+
+    /** Counts intents, so a new share starts a new note. */
+    private var shareId by mutableIntStateOf(0)
 
     val capturedPayload: SharedCapturePayload?
         get() = when (val state = captureState.value) {
@@ -36,6 +51,9 @@ class ShareCaptureActivity : ComponentActivity() {
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The scrim darkens the app behind, whatever the theme.
+        val bars = SystemBarStyle.dark(Color.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(
             this,
@@ -46,11 +64,26 @@ class ShareCaptureActivity : ComponentActivity() {
             },
         )
         handleIncomingIntent(intent)
+        setContent {
+            SetonTheme {
+                val state by captureState.collectAsStateWithLifecycle()
+                state.toDraft()?.let { draft ->
+                    key(shareId) {
+                        QuickCaptureSheet(
+                            draft,
+                            onSaved = ::finishAndRemoveTask,
+                            onDismiss = ::cancelAndFinish,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        shareId++
         handleIncomingIntent(intent)
     }
 

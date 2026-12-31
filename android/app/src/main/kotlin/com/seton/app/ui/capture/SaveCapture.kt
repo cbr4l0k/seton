@@ -1,0 +1,63 @@
+package com.seton.app.ui.capture
+
+import android.content.Context
+import android.widget.Toast
+import com.seton.app.R
+import com.seton.app.SetonApplication
+import com.seton.app.core.ContextContent
+import com.seton.app.core.SaveNoteInput
+import com.seton.app.core.SetonCoreException
+import java.io.File
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+/**
+ * Stores the note with the [kept] items and confirms it with a toast. Returns
+ * false if nothing was stored.
+ *
+ * This is the only place a capture reaches storage. Once the user has tapped
+ * Save, closing the sheet doesn't interrupt it.
+ */
+internal suspend fun saveCapture(
+    context: Context,
+    noteId: String,
+    body: String,
+    kept: List<CaptureItem>,
+): Boolean = withContext(NonCancellable + Dispatchers.IO) {
+    val app = context.applicationContext as SetonApplication
+    val written = mutableListOf<File>()
+    try {
+        // seton-core only accepts managed images from this directory (AppPaths::from_root).
+        val directory = File(app.filesDir, "capture-contexts/images")
+        val contexts = kept.map { item ->
+            when (item) {
+                is CaptureItem.Reference -> item.content
+                is CaptureItem.Picture -> {
+                    directory.mkdirs()
+                    val name = UUID.randomUUID().toString()
+                    try {
+                        written += item.image.writeTo(directory, name)
+                    } catch (e: IOException) {
+                        // A full disk can leave half an image behind.
+                        directory.listFiles { file -> file.nameWithoutExtension == name }
+                            ?.forEach(File::delete)
+                        throw e
+                    }
+                    ContextContent.Image(written.last().path)
+                }
+            }
+        }
+        app.container.notes.saveNote(SaveNoteInput(noteId, body, contexts))
+        withContext(Dispatchers.Main) {
+            Toast.makeText(app, R.string.capture_saved, Toast.LENGTH_SHORT).show()
+        }
+        true
+    } catch (e: Exception) {
+        if (e !is SetonCoreException && e !is IOException) throw e
+        written.forEach(File::delete)
+        false
+    }
+}

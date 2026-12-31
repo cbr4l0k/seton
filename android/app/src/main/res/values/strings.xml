@@ -35,4 +35,12 @@
     <string name="cancel">Cancel</string>
     <string name="delete_question">Delete this note?</string>
     <string name="delete_explanation">You won’t be able to get it back.</string>
+    <string name="capture_hint">Add a thought</string>
+    <string name="capture_save">Save</string>
+    <string name="capture_saved">Saved to Seton</string>
+    <string name="capture_save_failed">Your note couldn’t be saved. Try again.</string>
+    <string name="capture_screenshot">Screenshot</string>
+    <string name="capture_image">Image</string>
+    <string name="capture_reading_images">Reading the image…</string>
+    <string name="capture_read_screen">Read screen text</string>
 </resources>
