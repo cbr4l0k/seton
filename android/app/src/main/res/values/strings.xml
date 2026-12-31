@@ -5,6 +5,25 @@
     <string name="new_note">New note</string>
     <string name="notes_empty_title">No notes yet</string>
     <string name="notes_empty_body">What you write is saved on this phone.</string>
+    <string name="filter_recent">Recent</string>
+    <string name="filter_unreviewed">Unreviewed</string>
+    <plurals name="unreviewed_count">
+        <item quantity="one">%d note to review</item>
+        <item quantity="other">%d notes to review</item>
+    </plurals>
+    <string name="unreviewed_empty_title">Nothing to review</string>
+    <string name="unreviewed_empty_body">New and edited notes wait here until you mark them reviewed.</string>
+    <string name="mark_reviewed">Mark reviewed</string>
+    <string name="marked_reviewed">Marked reviewed</string>
+    <string name="note_deleted">Note deleted</string>
+    <string name="undo">Undo</string>
+    <string name="review_failed">This note couldn’t be updated. Try again.</string>
+    <string name="just_now">Just now</string>
+    <string name="more_tags">+%d</string>
+    <string name="context_link">Has a link</string>
+    <string name="context_quote">Has a quote</string>
+    <string name="context_image">Has an image</string>
+    <string name="context_media">Has media</string>
     <string name="notes_failed">Your notes couldn’t be opened. Close Seton and open it again.</string>
     <string name="note_without_text">No text</string>
     <string name="editor_hint">Start writing</string>

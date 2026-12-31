@@ -5,6 +5,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Rule
 import org.junit.Test
@@ -90,6 +92,36 @@ class LocalCoreBridgeTest {
             bridge.saveNote(SaveNoteInput(body = "  ", contexts = listOf(ContextContent.Tag("x"))))
         }
         assertThrows(SetonCoreException.Invalid::class.java) { result.getOrThrow() }
+        bridge.shutdown()
+    }
+
+    @Test
+    fun reviewLastsUntilTheContentChanges() = runTest {
+        var bridge = open()
+        val note = bridge.saveNote(SaveNoteInput(body = "body"))
+        val other = bridge.saveNote(SaveNoteInput(body = "other"))
+        assertEquals(2, bridge.listUnreviewedNotes(0).total)
+
+        val reviewed = bridge.setNoteReviewed(note.id, true)
+        assertNotNull(reviewed.reviewedAt)
+        assertEquals(note.updatedAt, reviewed.updatedAt)
+        bridge.shutdown()
+
+        bridge = open()
+        assertEquals(listOf(other.id), bridge.listUnreviewedNotes(10).notes.map { it.id })
+        assertEquals(
+            mapOf(note.id to true, other.id to false),
+            bridge.listRecentNotes(10).associate { it.id to it.reviewed },
+        )
+
+        val tagged = SaveNoteInput(note.id, "body", listOf(ContextContent.Tag("tag")))
+        assertEquals(reviewed.reviewedAt, bridge.saveNote(tagged).reviewedAt)
+        assertNull(bridge.saveNote(tagged.copy(body = "edited")).reviewedAt)
+        assertEquals(2, bridge.listUnreviewedNotes(1).total)
+
+        bridge.deleteNote(note.id)
+        assertEquals(1, bridge.listUnreviewedNotes(10).total)
+        assertNotFound { bridge.setNoteReviewed(note.id, true) }
         bridge.shutdown()
     }
 

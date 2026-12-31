@@ -37,14 +37,41 @@ data class NoteDetail(
     val createdAt: Instant,
     val updatedAt: Instant,
     val contexts: List<CaptureContext>,
+    /** Null until reviewed. The core clears it when the body or a non-tag context changes. */
+    val reviewedAt: Instant? = null,
 )
+
+/** What a note carries besides its words and tags. */
+enum class ContextKind { Link, Quote, Image, Media }
 
 data class RecentNote(
     val id: String,
     val preview: String,
     val updatedAt: Instant,
     val tags: List<String>,
+    val reviewed: Boolean = false,
+    val contextKinds: Set<ContextKind> = emptySet(),
 )
+
+/** [total] counts every unreviewed note, not only the ones in [notes]. */
+data class UnreviewedNotes(val notes: List<RecentNote>, val total: Int)
+
+internal fun List<CaptureContext>.kinds(): Set<ContextKind> = flatMapTo(sortedSetOf()) {
+    when (val content = it.content) {
+        is ContextContent.Tag -> emptyList()
+        is ContextContent.Image -> listOf(ContextKind.Image)
+        is ContextContent.Url ->
+            listOfNotNull(ContextKind.Link, ContextKind.Quote.takeUnless { content.quote.isNullOrBlank() })
+        is ContextContent.Source -> listOfNotNull(
+            when {
+                content.mediaArtist != null || content.mediaPositionMs != null -> ContextKind.Media
+                content.uri != null -> ContextKind.Link
+                else -> null
+            },
+            ContextKind.Quote.takeUnless { content.quote.isNullOrBlank() },
+        )
+    }
+}
 
 /**
  * Creates the note, or replaces it if [noteId] exists. [contexts] is the whole

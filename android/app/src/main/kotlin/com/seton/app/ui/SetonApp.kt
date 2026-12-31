@@ -1,18 +1,47 @@
 package com.seton.app.ui
 
+import androidx.annotation.DrawableRes
+import androidx.annotation.StringRes
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.dropUnlessResumed
 import androidx.lifecycle.viewmodel.CreationExtras
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.seton.app.AppContainer
+import com.seton.app.R
 import com.seton.app.SetonApplication
+import com.seton.app.ui.feed.FeedScreen
 
-private const val NOTES = "notes"
+/**
+ * The screens in the navigation bar. To add one, add an entry here and a
+ * `composable` for its route in [SetonApp]. The bar shows once there are two.
+ */
+internal enum class TopLevel(
+    val route: String,
+    @param:StringRes val label: Int,
+    @param:DrawableRes val icon: Int,
+) {
+    Notes("notes", R.string.notes_title, R.drawable.ic_notes),
+}
+
 private const val EDITOR = "editor"
 
 /** Editor argument. Absent for a new note. */
@@ -21,21 +50,62 @@ internal const val NOTE_ID = "noteId"
 @Composable
 fun SetonApp() {
     val navController = rememberNavController()
-    NavHost(navController, startDestination = NOTES) {
-        composable(NOTES) {
-            NotesScreen(
-                onNewNote = dropUnlessResumed { navController.navigate(EDITOR) },
-                onOpenNote = { navController.navigate("$EDITOR?$NOTE_ID=$it") { launchSingleTop = true } },
-            )
-        }
-        composable(
-            "$EDITOR?$NOTE_ID={$NOTE_ID}",
-            arguments = listOf(navArgument(NOTE_ID) {
-                type = NavType.StringType
-                nullable = true
-            }),
+    val entry by navController.currentBackStackEntryAsState()
+    val current = TopLevel.entries.find { it.route == entry?.destination?.route }
+
+    Scaffold(
+        bottomBar = {
+            if (current != null && TopLevel.entries.size > 1) {
+                TopLevelBar(current) { selected ->
+                    navController.navigate(selected.route) {
+                        popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+            }
+        },
+        // Each screen handles the insets the bar leaves.
+        contentWindowInsets = WindowInsets(0),
+    ) { insets ->
+        NavHost(
+            navController,
+            startDestination = TopLevel.Notes.route,
+            modifier = Modifier.padding(insets).consumeWindowInsets(insets),
         ) {
-            EditorScreen(onClose = { navController.popBackStack(NOTES, inclusive = false) })
+            composable(TopLevel.Notes.route) {
+                FeedScreen(
+                    onNewNote = dropUnlessResumed { navController.navigate(EDITOR) },
+                    onOpenNote = {
+                        navController.navigate("$EDITOR?$NOTE_ID=$it") { launchSingleTop = true }
+                    },
+                )
+            }
+            composable(
+                "$EDITOR?$NOTE_ID={$NOTE_ID}",
+                arguments = listOf(navArgument(NOTE_ID) {
+                    type = NavType.StringType
+                    nullable = true
+                }),
+            ) {
+                EditorScreen(
+                    onClose = { navController.popBackStack(TopLevel.Notes.route, inclusive = false) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TopLevelBar(current: TopLevel, onSelect: (TopLevel) -> Unit) {
+    NavigationBar {
+        TopLevel.entries.forEach { destination ->
+            NavigationBarItem(
+                selected = destination == current,
+                onClick = { onSelect(destination) },
+                icon = { Icon(painterResource(destination.icon), contentDescription = null) },
+                label = { Text(stringResource(destination.label)) },
+            )
         }
     }
 }

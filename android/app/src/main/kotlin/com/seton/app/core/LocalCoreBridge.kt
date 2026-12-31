@@ -18,19 +18,24 @@ import java.util.UUID
 class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : SetonCoreBridge {
 
     override suspend fun listRecentNotes(limit: Int): List<RecentNote> = guarded {
-        db.rawQuery(
-            "SELECT id, body, updated_at FROM notes WHERE deleted_at IS NULL " +
-                "ORDER BY updated_at DESC, id LIMIT ?",
-            arrayOf(limit.toString()),
-        ).mapRows {
-            val id = getString(0)
-            RecentNote(
-                id = id,
-                preview = previewOf(getString(1)),
-                updatedAt = Instant.ofEpochMilli(getLong(2)),
-                tags = contextsOf(id).mapNotNull { (it.content as? ContextContent.Tag)?.label },
-            )
+        list("deleted_at IS NULL ORDER BY updated_at DESC, id", limit)
+    }
+
+    override suspend fun listUnreviewedNotes(limit: Int): UnreviewedNotes = guarded {
+        val unreviewed = "deleted_at IS NULL AND reviewed_at IS NULL"
+        UnreviewedNotes(
+            notes = list("$unreviewed ORDER BY created_at DESC, id DESC", limit),
+            total = db.rawQuery("SELECT COUNT(*) FROM notes WHERE $unreviewed", null)
+                .mapRows { getInt(0) }.single(),
+        )
+    }
+
+    override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): NoteDetail = guarded {
+        val row = ContentValues().apply {
+            put("reviewed_at", if (reviewed) System.currentTimeMillis() else null)
         }
+        db.update("notes", row, "id = ? AND deleted_at IS NULL", arrayOf(noteId))
+        load(noteId)
     }
 
     override suspend fun getNote(noteId: String): NoteDetail = guarded { load(noteId) }
@@ -55,7 +60,15 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
             }
             when (deleted) {
                 true -> throw SetonCoreException.NotFound("note was deleted")
-                false -> db.update("notes", note, "id = ?", arrayOf(noteId))
+                false -> {
+                    val stored = load(noteId)
+                    if (body != stored.body || input.contexts.untagged() !=
+                        stored.contexts.map { it.content }.untagged()
+                    ) {
+                        note.putNull("reviewed_at")
+                    }
+                    db.update("notes", note, "id = ?", arrayOf(noteId))
+                }
                 null -> {
                     note.put("id", noteId)
                     note.put("created_at", now)
@@ -86,9 +99,26 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
 
     override suspend fun shutdown() = db.close()
 
+    private fun list(where: String, limit: Int): List<RecentNote> =
+        db.rawQuery(
+            "SELECT id, body, updated_at, reviewed_at IS NOT NULL FROM notes WHERE $where LIMIT ?",
+            arrayOf(limit.toString()),
+        ).mapRows {
+            val id = getString(0)
+            val contexts = contextsOf(id)
+            RecentNote(
+                id = id,
+                preview = previewOf(getString(1)),
+                updatedAt = Instant.ofEpochMilli(getLong(2)),
+                tags = contexts.mapNotNull { (it.content as? ContextContent.Tag)?.label },
+                reviewed = getInt(3) == 1,
+                contextKinds = contexts.kinds(),
+            )
+        }
+
     private fun load(noteId: String): NoteDetail =
         db.rawQuery(
-            "SELECT body, created_at, updated_at FROM notes WHERE id = ? AND deleted_at IS NULL",
+            "SELECT body, created_at, updated_at, reviewed_at FROM notes WHERE id = ? AND deleted_at IS NULL",
             arrayOf(noteId),
         ).mapRows {
             NoteDetail(
@@ -97,6 +127,7 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
                 createdAt = Instant.ofEpochMilli(getLong(1)),
                 updatedAt = Instant.ofEpochMilli(getLong(2)),
                 contexts = contextsOf(noteId),
+                reviewedAt = if (isNull(3)) null else Instant.ofEpochMilli(getLong(3)),
             )
         }.firstOrNull() ?: throw SetonCoreException.NotFound("note not found: $noteId")
 
@@ -207,7 +238,7 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
         private val SCHEMA = listOf(
             """CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL, deleted_at INTEGER)""",
+                updated_at INTEGER NOT NULL, deleted_at INTEGER, reviewed_at INTEGER)""",
             """CREATE TABLE IF NOT EXISTS capture_contexts (
                 id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(id),
                 kind TEXT NOT NULL, value TEXT, label TEXT, quote TEXT, media_artist TEXT,
@@ -218,6 +249,8 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
                 entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, deleted_at INTEGER NOT NULL,
                 PRIMARY KEY (entity_type, entity_id))""",
         )
+
+        private fun List<ContextContent>.untagged() = filter { it !is ContextContent.Tag }
 
         private const val PREVIEW_LENGTH = 80
 

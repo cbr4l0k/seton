@@ -27,6 +27,10 @@ class SetonCoreClientTest {
         private val note = NoteDetail("id", "body", Instant.EPOCH, Instant.EPOCH, emptyList())
 
         override suspend fun listRecentNotes(limit: Int) = emptyList<RecentNote>().also { record("list") }
+        override suspend fun listUnreviewedNotes(limit: Int) =
+            UnreviewedNotes(emptyList(), 0).also { record("listUnreviewed") }
+        override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean) =
+            note.also { record("review") }
         override suspend fun getNote(noteId: String) = note.also { record("get") }
         override suspend fun saveNote(input: SaveNoteInput) = note.also { record("save") }
         override suspend fun deleteNote(noteId: String) = record("delete")
@@ -44,12 +48,14 @@ class SetonCoreClientTest {
     @Test
     fun everyCallFromTheMainThreadRunsOffIt() = runBlocking {
         client.listRecentNotes()
+        client.listUnreviewedNotes()
+        client.setNoteReviewed("id", true)
         client.getNote("id")
         client.saveNote(SaveNoteInput(body = "body"))
         client.deleteNote("id")
         client.shutdown()
         assertEquals(
-            listOf("filesDir", "open", "list", "get", "save", "delete", "shutdown"),
+            listOf("filesDir", "open", "list", "listUnreviewed", "review", "get", "save", "delete", "shutdown"),
             calls,
         )
     }

@@ -80,7 +80,7 @@ class AppTest {
     }
 
     private fun write(text: String) {
-        compose.onNodeWithText("New note").performClick()
+        compose.onNodeWithContentDescription("New note").performClick()
         compose.waitUntilExactlyOneExists(hasSetTextAction(), TIMEOUT)
         compose.onNode(hasSetTextAction()).performTextInput(text)
     }
