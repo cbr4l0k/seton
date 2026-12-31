@@ -6,6 +6,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![Empty list, a saved note, and the editor](docs/shell.png)
 
+![Quick-Capture over another app, in the dark and light themes](docs/quick-capture.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -35,6 +37,13 @@ screenshots to `app/build/outputs/screenshots`.
 - `LocalCoreBridge` remains available for Robolectric/JVM unit tests where the
   Android `.so` is not loaded (`TestSetonApplication`).
 
+## Quick-Capture
+
+`QuickCaptureSheet` is the one capture UI. `SetonVoiceInteractionSession` and
+`ShareCaptureActivity` each turn what they captured into a `CaptureDraft` and show
+it. Nothing is written until the user taps Save: `saveCapture` is the only path to
+storage, and it copies only the images the user kept.
+
 ## Rules
 
 - **No proprietary Google libraries.** Seton ships on F-Droid. The build fails if
@@ -42,4 +51,5 @@ screenshots to `app/build/outputs/screenshots`.
 - **No network before pairing.** The app has no `INTERNET` permission. Whoever
   adds sync adds the permission, and must keep `syncState()` answering from local
   state.
+- **No unsaved captures on disk.** A dismissed draft or screenshot leaves nothing behind.
 - **No committed `.so` files.** See [the NDK guide](../docs/android-ndk-build.md).

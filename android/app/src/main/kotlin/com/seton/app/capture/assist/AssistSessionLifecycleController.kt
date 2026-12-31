@@ -20,6 +20,11 @@ internal class AssistSessionLifecycleController(
     private var active: Invocation? = null
     val invocationId get() = active?.id
 
+    private val invocation = MutableStateFlow<Long?>(null)
+
+    /** [invocationId] for the UI. Null while the session is hidden. */
+    val currentInvocation = invocation.asStateFlow()
+
     private val capture = MutableStateFlow<AssistCaptureResult?>(null)
     val currentCapture = capture.asStateFlow()
     private val screenshot = MutableStateFlow<Bitmap?>(null)
@@ -38,9 +43,10 @@ internal class AssistSessionLifecycleController(
 
     fun show(): Long {
         clear()
-        val invocation = Invocation(++nextId)
-        active = invocation
-        return invocation.id
+        val next = Invocation(++nextId)
+        active = next
+        invocation.value = next.id
+        return next.id
     }
 
     fun handleAssist(id: Long, extract: suspend () -> AssistCaptureResult) {
@@ -87,6 +93,7 @@ internal class AssistSessionLifecycleController(
     fun clear() {
         val previous = active
         active = null
+        invocation.value = null
         previous?.scope?.cancel()
         capture.value = null
         // A cancelled native OCR call may still be reading the pixels. Drop ownership
