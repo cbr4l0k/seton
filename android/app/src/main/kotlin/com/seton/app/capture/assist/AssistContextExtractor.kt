@@ -3,6 +3,7 @@ package com.seton.app.capture.assist
 import android.app.assist.AssistContent
 import android.app.assist.AssistStructure
 import android.view.View
+import com.seton.app.capture.ocr.OcrResult
 
 data class AssistNodeSummary(
     val text: String,
@@ -20,6 +21,7 @@ data class AssistCaptureResult(
     val structuredData: String?,
     val nodes: List<AssistNodeSummary>,
     val needsScreenshotOcrFallback: Boolean,
+    val screenshotOcr: OcrResult? = null,
 ) {
     val selectedSubstring = nodes.firstNotNullOfOrNull { it.selectedSubstring }
 }

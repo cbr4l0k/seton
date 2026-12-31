@@ -1,6 +1,7 @@
 package com.seton.app.capture.assist
 
 import android.graphics.Bitmap
+import com.seton.app.capture.ocr.OnDeviceOcrEngine
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -11,7 +12,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Main-thread owner of one show. UI and OCR callbacks must retain the ID from registration. */
-internal class AssistSessionLifecycleController(private val hide: () -> Unit) {
+internal class AssistSessionLifecycleController(
+    private val ocr: OnDeviceOcrEngine,
+    private val hide: () -> Unit,
+) {
     private var nextId = 0L
     private var active: Invocation? = null
     val invocationId get() = active?.id
@@ -23,6 +27,8 @@ internal class AssistSessionLifecycleController(private val hide: () -> Unit) {
 
     private inner class Invocation(val id: Long) {
         var receivedAssist = false
+        var requestedOcr = false
+        var startedOcr = false
         var receivedScreenshot = false
         val scope = CoroutineScope(
             SupervisorJob() + Dispatchers.Main.immediate +
@@ -42,7 +48,9 @@ internal class AssistSessionLifecycleController(private val hide: () -> Unit) {
         invocation.receivedAssist = true
         launch(id) {
             val result = extract()
-            if (invocationId == id) capture.value = result
+            if (invocationId != id) return@launch
+            capture.value = result
+            recognizeScreenshot(id)
         }
     }
 
@@ -50,6 +58,21 @@ internal class AssistSessionLifecycleController(private val hide: () -> Unit) {
         val invocation = active?.takeIf { it.id == id && !it.receivedScreenshot } ?: return
         invocation.receivedScreenshot = true
         screenshot.value = bitmap
+        recognizeScreenshot(id)
+    }
+
+    fun recognizeScreenshot(id: Long, manual: Boolean = false) {
+        val invocation = active?.takeIf { it.id == id && !it.startedOcr } ?: return
+        if (manual) invocation.requestedOcr = true
+        val result = capture.value ?: return
+        val bitmap = screenshot.value ?: return
+        if (!invocation.requestedOcr && !result.needsScreenshotOcrFallback) return
+        invocation.startedOcr = true
+        launch(id) {
+            // The engine dispatches tessdata I/O and pixel processing to worker threads.
+            val recognized = ocr.recognize(bitmap, cropSystemBars = true)
+            if (invocationId == id) capture.value = result.copy(screenshotOcr = recognized)
+        }
     }
 
     fun launch(id: Long, work: suspend CoroutineScope.() -> Unit) =

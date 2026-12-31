@@ -11,6 +11,8 @@ import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
 import android.speech.RecognitionService
 import android.speech.SpeechRecognizer
+import com.seton.app.capture.ocr.OnDeviceOcrEngine
+import com.seton.app.capture.ocr.TesseractOcrEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -30,9 +32,19 @@ class SetonRecognitionService : RecognitionService() {
     override fun onCancel(listener: Callback) = Unit
 }
 
-open class SetonVoiceInteractionSession(context: Context) : VoiceInteractionSession(context) {
-    internal val lifecycle = AssistSessionLifecycleController { hide() }
+open class SetonVoiceInteractionSession internal constructor(
+    context: Context,
+    private val ocr: OnDeviceOcrEngine,
+) : VoiceInteractionSession(context) {
+    constructor(context: Context) : this(context, TesseractOcrEngine(context.applicationContext))
+
+    internal val lifecycle = AssistSessionLifecycleController(ocr) { hide() }
     val currentCapture = lifecycle.currentCapture
+
+    val currentScreenshot = lifecycle.currentScreenshot
+
+    fun requestScreenshotOcr(invocationId: Long) =
+        lifecycle.recognizeScreenshot(invocationId, manual = true)
 
     override fun onShow(args: Bundle?, showFlags: Int) {
         super.onShow(args, showFlags)
@@ -90,6 +102,7 @@ open class SetonVoiceInteractionSession(context: Context) : VoiceInteractionSess
 
     override fun onDestroy() {
         lifecycle.clear()
+        ocr.close()
         super.onDestroy()
     }
 }
