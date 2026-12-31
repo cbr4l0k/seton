@@ -203,4 +203,4 @@ cargo run -p seton
 cargo test
 ```
 
-See [docs/gpui-architecture.md](docs/gpui-architecture.md) for the crate layout and UI architecture.
+See [docs/gpui-architecture.md](docs/gpui-architecture.md) for the crate layout and UI architecture, and [docs/android-ndk-build.md](docs/android-ndk-build.md) for Android NDK cross-compilation instructions.

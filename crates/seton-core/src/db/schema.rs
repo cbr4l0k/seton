@@ -30,6 +30,28 @@ pub async fn connect(paths: &AppPaths) -> CoreResult<SqlitePool> {
 #[cfg(test)]
 mod tests {
     use sha2::{Digest, Sha384};
+    use tempfile::TempDir;
+
+    use super::connect;
+    use crate::paths::AppPaths;
+
+    #[tokio::test]
+    async fn bundled_sqlite_enables_fts5() {
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_root(temp.path());
+        paths.ensure_dirs().unwrap();
+
+        let pool = connect(&paths).await.expect("connect should run migrations");
+        let options: Vec<(String,)> = sqlx::query_as("PRAGMA compile_options")
+            .fetch_all(&pool)
+            .await
+            .expect("PRAGMA compile_options should succeed");
+
+        assert!(
+            options.iter().any(|(opt,)| opt == "ENABLE_FTS5"),
+            "bundled SQLite must be compiled with ENABLE_FTS5"
+        );
+    }
 
     #[test]
     fn migration_files_match_original_tauri_checksums() {
