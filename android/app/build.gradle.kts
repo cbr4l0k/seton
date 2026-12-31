@@ -1,5 +1,7 @@
 import com.android.build.api.artifact.SingleArtifact
 import java.io.ByteArrayInputStream
+import java.io.File
+import javax.inject.Inject
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import org.gradle.api.DefaultTask
@@ -7,16 +9,23 @@ import org.gradle.api.GradleException
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
 import org.gradle.api.artifacts.result.ResolvedComponentResult
 import org.gradle.api.artifacts.result.ResolvedDependencyResult
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.provider.ListProperty
 import org.gradle.api.provider.Property
 import org.gradle.api.provider.SetProperty
 import org.gradle.api.tasks.Input
 import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Internal
+import org.gradle.api.tasks.OutputDirectory
 import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
 import org.w3c.dom.Element
 
 plugins {
@@ -317,9 +326,273 @@ tasks.named("check") {
     dependsOn(verifyFossChecksSelfTest)
 }
 
+abstract class GenerateUniffiBindingsTask : DefaultTask() {
+    @get:Inject
+    abstract val execOps: ExecOperations
+
+    @get:Internal
+    abstract val workspaceRoot: DirectoryProperty
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustInputs: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val repoRoot = workspaceRoot.get().asFile
+        val outDir = outputDir.get().asFile
+        val cargoBinDir = File(System.getProperty("user.home"), ".cargo/bin")
+        val cargoPath = RustToolchain.enrichedPath(cargoBinDir)
+        val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val isMac = System.getProperty("os.name").startsWith("Mac", ignoreCase = true)
+        val cargoExe = RustToolchain.resolveExecutable("cargo", cargoBinDir, isWindows)
+
+        // Build host cdylib + uniffi-bindgen in one Cargo invocation so dependencies compile once.
+        execOps.exec {
+            workingDir = repoRoot
+            environment("PATH", cargoPath)
+            commandLine(
+                cargoExe,
+                "build",
+                "--locked",
+                "-p",
+                "seton-mobile",
+                "--features",
+                "bindgen",
+                "--lib",
+                "--bin",
+                "uniffi-bindgen",
+            )
+        }
+
+        val targetDebugDir = File(repoRoot, "target/debug")
+        val bindgenBin = File(targetDebugDir, if (isWindows) "uniffi-bindgen.exe" else "uniffi-bindgen")
+        val hostLib = File(
+            targetDebugDir,
+            when {
+                isWindows -> "seton_mobile.dll"
+                isMac -> "libseton_mobile.dylib"
+                else -> "libseton_mobile.so"
+            },
+        )
+        if (!bindgenBin.isFile) {
+            throw GradleException("Expected uniffi-bindgen binary at ${bindgenBin.absolutePath}")
+        }
+        if (!hostLib.isFile) {
+            throw GradleException("Expected host seton-mobile library at ${hostLib.absolutePath}")
+        }
+
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+
+        execOps.exec {
+            workingDir = repoRoot
+            environment("PATH", cargoPath)
+            commandLine(
+                bindgenBin.absolutePath,
+                "generate",
+                "--language",
+                "kotlin",
+                "--no-format",
+                "--out-dir",
+                outDir.absolutePath,
+                hostLib.absolutePath,
+            )
+        }
+    }
+}
+
+abstract class CargoNdkBuildTask : DefaultTask() {
+    @get:Inject
+    abstract val execOps: ExecOperations
+
+    @get:Internal
+    abstract val workspaceRoot: DirectoryProperty
+
+    @get:Internal
+    abstract val sdkDirectory: DirectoryProperty
+
+    @get:Internal
+    abstract val envNdkHome: Property<String>
+
+    @get:Internal
+    abstract val envNdkRoot: Property<String>
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustInputs: ConfigurableFileCollection
+
+    @get:Input
+    abstract val abis: ListProperty<String>
+
+    @get:Input
+    abstract val androidPlatform: Property<Int>
+
+    @get:Input
+    abstract val release: Property<Boolean>
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun buildNativeLibs() {
+        val selectedAbis = abis.get()
+        if (selectedAbis.isEmpty()) {
+            throw GradleException("seton.rustAbis must specify at least one Android ABI")
+        }
+
+        val repoRoot = workspaceRoot.get().asFile
+        val outDir = outputDir.get().asFile
+        val ndkHome = resolveNdkHome()
+        val cargoBinDir = File(System.getProperty("user.home"), ".cargo/bin")
+        val cargoPath = RustToolchain.enrichedPath(cargoBinDir)
+        val isWindows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+        val cargoExe = RustToolchain.resolveExecutable("cargo", cargoBinDir, isWindows)
+
+        outDir.deleteRecursively()
+        outDir.mkdirs()
+
+        val args = mutableListOf(cargoExe, "ndk")
+        for (abi in selectedAbis) {
+            args += listOf("-t", abi)
+        }
+        args += listOf("-P", androidPlatform.get().toString())
+        args += listOf("-o", outDir.absolutePath)
+        args += listOf("build", "--locked", "-p", "seton-mobile")
+        if (release.get()) {
+            args += "--release"
+        }
+
+        execOps.exec {
+            workingDir = repoRoot
+            environment("PATH", cargoPath)
+            environment("ANDROID_NDK_HOME", ndkHome.absolutePath)
+            commandLine(args)
+        }
+    }
+
+    private fun resolveNdkHome(): File {
+        val envCandidates = listOfNotNull(
+            envNdkHome.orNull?.takeIf { it.isNotBlank() }?.let(::File),
+            envNdkRoot.orNull?.takeIf { it.isNotBlank() }?.let(::File),
+        )
+        envCandidates.firstOrNull { it.isDirectory }?.let { return it }
+
+        val sdkDir = sdkDirectory.orNull?.asFile
+        if (sdkDir != null) {
+            val pinned = File(sdkDir, "ndk/28.2.13676358")
+            if (pinned.isDirectory) return pinned
+
+            val ndkParent = File(sdkDir, "ndk")
+            val latest = ndkParent.listFiles()
+                ?.filter { it.isDirectory }
+                ?.maxByOrNull { it.name }
+            if (latest != null) return latest
+        }
+
+        throw GradleException(
+            "Android NDK not found. Install NDK 28.2.13676358 in ANDROID_HOME/ndk or set ANDROID_NDK_HOME " +
+                "(see docs/android-ndk-build.md)."
+        )
+    }
+}
+
+object RustToolchain {
+    fun enrichedPath(cargoBinDir: File): String {
+        val current = System.getenv("PATH").orEmpty()
+        if (!cargoBinDir.isDirectory) return current
+        val sep = File.pathSeparator
+        val parts = current.split(sep).filter { it.isNotEmpty() }
+        return if (cargoBinDir.absolutePath in parts) {
+            current
+        } else {
+            (listOf(cargoBinDir.absolutePath) + parts).joinToString(sep)
+        }
+    }
+
+    fun resolveExecutable(name: String, cargoBinDir: File, isWindows: Boolean): String {
+        val fileName = if (isWindows) "$name.exe" else name
+        val candidate = File(cargoBinDir, fileName)
+        return if (candidate.isFile) candidate.absolutePath else fileName
+    }
+}
+
+val rustWorkspaceRoot = rootProject.layout.projectDirectory.dir("..")
+val rustInputFiles = files(
+    rustWorkspaceRoot.file("Cargo.toml"),
+    rustWorkspaceRoot.file("Cargo.lock"),
+    rustWorkspaceRoot.file("crates/seton-core/Cargo.toml"),
+    fileTree(rustWorkspaceRoot.dir("crates/seton-core/src")),
+    fileTree(rustWorkspaceRoot.dir("crates/seton-core/migrations")),
+    rustWorkspaceRoot.file("crates/seton-mobile/Cargo.toml"),
+    fileTree(rustWorkspaceRoot.dir("crates/seton-mobile/src")),
+)
+
+abstract class SyncGeneratedDirectoryTask : DefaultTask() {
+    @get:Inject
+    abstract val fsOps: FileSystemOperations
+
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun sync() {
+        fsOps.sync {
+            from(sourceDir)
+            into(outputDir)
+        }
+    }
+}
+
+val generateUniffiBindings = tasks.register<GenerateUniffiBindingsTask>("generateUniffiBindings") {
+    group = "build"
+    description = "Generates Kotlin UniFFI bindings for crates/seton-mobile into build/generated/source/uniffi."
+    workspaceRoot.set(rustWorkspaceRoot)
+    rustInputs.from(rustInputFiles)
+    outputDir.set(layout.buildDirectory.dir("generated/source/uniffi"))
+}
+
 androidComponents {
     onVariants { variant ->
         val capName = variant.name.replaceFirstChar { it.uppercaseChar() }
+        val syncUniffiTask = tasks.register<SyncGeneratedDirectoryTask>("sync${capName}UniffiBindings") {
+            group = "build"
+            description = "Wires generated UniFFI Kotlin bindings into the ${variant.name} variant source set."
+            sourceDir.set(generateUniffiBindings.flatMap { it.outputDir })
+        }
+        variant.sources.kotlin?.addGeneratedSourceDirectory(syncUniffiTask, SyncGeneratedDirectoryTask::outputDir)
+        val isRelease = variant.buildType == "release"
+        val defaultAbis = if (isRelease) {
+            listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        } else {
+            listOf("arm64-v8a")
+        }
+        val configuredAbis = providers.gradleProperty("seton.rustAbis")
+            .map { raw -> raw.split(",").map { it.trim() }.filter { it.isNotEmpty() } }
+            .orElse(defaultAbis)
+
+        val cargoNdkTask = tasks.register<CargoNdkBuildTask>("build${capName}RustNativeLibs") {
+            group = "build"
+            description = "Cross-compiles crates/seton-mobile for ${variant.name} Android ABIs using cargo-ndk."
+            workspaceRoot.set(rustWorkspaceRoot)
+            sdkDirectory.set(androidComponents.sdkComponents.sdkDirectory)
+            envNdkHome.set(providers.environmentVariable("ANDROID_NDK_HOME"))
+            envNdkRoot.set(providers.environmentVariable("ANDROID_NDK_ROOT"))
+            rustInputs.from(rustInputFiles)
+            abis.set(configuredAbis)
+            androidPlatform.set(29)
+            release.set(isRelease)
+            outputDir.set(layout.buildDirectory.dir("generated/jniLibs/${variant.name}"))
+        }
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(cargoNdkTask, CargoNdkBuildTask::outputDir)
+
         val verifyVariantTask = tasks.register<VerifyFossComplianceTask>("verify${capName}FossCompliance") {
             group = "verification"
             description = "Verifies ${variant.name} merged manifest permissions and runtime classpath for F-Droid FOSS compliance."

@@ -11,8 +11,13 @@ SDK, or set `sdk.dir` in `local.properties`.
 
 ```bash
 ./gradlew :app:assembleDebug
+./gradlew :app:assembleDebug -Pseton.rustAbis=arm64-v8a,x86_64
 ./gradlew :app:testDebugUnitTest
 ```
+
+`assembleDebug` compiles `crates/seton-mobile` from source with `cargo ndk --locked`
+(defaulting to `arm64-v8a` for debug and `arm64-v8a,armeabi-v7a,x86_64` for release)
+and generates Kotlin UniFFI bindings into `app/build/generated/source/uniffi`.
 
 The UI tests run on the JVM with Robolectric, on SDK 29 and 36, and write
 screenshots to `app/build/outputs/screenshots`.
@@ -23,14 +28,10 @@ screenshots to `app/build/outputs/screenshots`.
 
 - `SetonCoreClient` owns the one core instance, opens it in `filesDir` on first
   use, and runs every call on `Dispatchers.IO`.
-- `SetonCoreBridge` is the interface the UniFFI bindings will implement.
-- `LocalCoreBridge` fills in until then. It stores notes in SQLite and follows
-  the core's rules for soft deletes and stable context IDs. It has no search.
-
-To connect the real core (#62), implement `SetonCoreBridge` over the generated
-bindings and pass its factory to `SetonCoreClient` in `AppContainer`. Then delete
-`LocalCoreBridge` and its file, `local-bridge.sqlite`. Notes written with the
-stand-in are not migrated.
+- `UniFfiCoreBridge` is the production `SetonCoreBridge` wired into `AppContainer`,
+  delegating to the generated `crates/seton-mobile` UniFFI bindings.
+- `LocalCoreBridge` remains available for Robolectric/JVM unit tests where the
+  Android `.so` is not loaded (`TestSetonApplication`).
 
 ## Rules
 

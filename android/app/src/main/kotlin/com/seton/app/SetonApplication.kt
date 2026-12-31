@@ -5,15 +5,16 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.StrictMode
 import androidx.lifecycle.ProcessLifecycleOwner
-import com.seton.app.core.LocalCoreBridge
 import com.seton.app.core.NoteRepository
+import com.seton.app.core.SetonCoreBridge
 import com.seton.app.core.SetonCoreClient
 import com.seton.app.core.SyncLifecycle
+import com.seton.app.core.UniFfiCoreBridge
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
-class SetonApplication : Application() {
+open class SetonApplication : Application() {
     lateinit var container: AppContainer
         private set
 
@@ -25,15 +26,19 @@ class SetonApplication : Application() {
                 StrictMode.ThreadPolicy.Builder().detectAll().penaltyLog().build()
             )
         }
-        container = AppContainer(this)
+        container = AppContainer(this, coreBridgeFactory())
         ProcessLifecycleOwner.get().lifecycle.addObserver(container.syncLifecycle)
     }
+
+    protected open fun coreBridgeFactory(): SetonCoreBridge.Factory = UniFfiCoreBridge
 }
 
 /** The app's singletons. Creating it does no I/O. */
-class AppContainer(context: Context) {
-    // #62: replace LocalCoreBridge with the UniFFI factory.
-    val core = SetonCoreClient(LocalCoreBridge) { context.filesDir }
+class AppContainer(
+    context: Context,
+    bridgeFactory: SetonCoreBridge.Factory = UniFfiCoreBridge,
+) {
+    val core = SetonCoreClient(bridgeFactory) { context.filesDir }
     val notes = NoteRepository(core)
     val syncLifecycle = SyncLifecycle(core, CoroutineScope(SupervisorJob() + Dispatchers.Default))
 }
