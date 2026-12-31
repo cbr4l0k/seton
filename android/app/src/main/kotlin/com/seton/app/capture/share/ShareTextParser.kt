@@ -49,22 +49,54 @@ object ShareTextParser {
 
     /**
      * Parses an Android [Intent] into a [SharedCapturePayload], or returns `null` if the
-     * intent is not a supported `ACTION_SEND` `text/plain` share or carries no text.
+     * intent is not a supported `ACTION_SEND` or `ACTION_PROCESS_TEXT` (`text/plain`) capture
+     * or carries no text.
      */
     fun parse(intent: Intent?, referrer: Uri? = null, callingPackage: String? = null): SharedCapturePayload? {
-        if (intent == null || intent.action != Intent.ACTION_SEND) return null
-        if (!isPlainTextMimeType(intent.type)) return null
-
-        val rawText = extractRawText(intent) ?: return null
-        val rawSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
-        val rawTitle = intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()
+        if (intent == null) return null
         val referrerPackage = extractReferrerPackage(referrer) ?: normalizePackageName(callingPackage)
+        return when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (!isPlainTextMimeType(intent.type)) return null
+                val rawText = extractRawText(intent) ?: return null
+                val rawSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
+                val rawTitle = intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()
+                parseText(
+                    text = rawText,
+                    subject = rawSubject,
+                    title = rawTitle,
+                    referrerPackage = referrerPackage,
+                )
+            }
+            Intent.ACTION_PROCESS_TEXT -> {
+                if (intent.type != null && !isPlainTextMimeType(intent.type)) return null
+                val rawText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)
+                parseProcessText(
+                    text = rawText,
+                    referrerPackage = referrerPackage,
+                )
+            }
+            else -> null
+        }
+    }
 
-        return parseText(
-            text = rawText,
-            subject = rawSubject,
-            title = rawTitle,
-            referrerPackage = referrerPackage,
+    /**
+     * Pure entry point for `ACTION_PROCESS_TEXT` (`EXTRA_PROCESS_TEXT`) selections.
+     * Pre-attaches the selected text as a quote without modifying source text.
+     */
+    fun parseProcessText(
+        text: CharSequence?,
+        referrerPackage: String? = null,
+    ): SharedCapturePayload? {
+        val normalizedText = normalizeLineEndings(text?.toString() ?: return null).trim()
+        if (normalizedText.isEmpty()) return null
+        val normalizedReferrer = normalizePackageName(referrerPackage)
+        return SharedCapturePayload(
+            kind = ShareCaptureKind.SOURCE_QUOTE,
+            contexts = listOf(ContextContent.Source(quote = normalizedText)),
+            quote = normalizedText,
+            referrerPackage = normalizedReferrer,
+            rawText = normalizedText,
         )
     }
 

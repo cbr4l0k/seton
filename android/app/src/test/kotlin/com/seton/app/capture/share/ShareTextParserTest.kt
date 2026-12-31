@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.text.SpannableString
 import com.seton.app.core.ContextContent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -248,5 +249,62 @@ class ShareTextParserTest {
         assertNull(ShareTextParser.extractReferrerPackage(Uri.parse("https://example.com/page")))
         assertNull(ShareTextParser.extractReferrerPackage("https://example.com/page"))
         assertNull(ShareTextParser.extractReferrerPackage(null as Uri?))
+    }
+
+    @Test
+    fun parsesActionProcessTextCharSequenceAsSourceQuote() {
+        val selected: CharSequence = SpannableString("  First line — café\r\nSecond line  ")
+        val intent = Intent(Intent.ACTION_PROCESS_TEXT).apply {
+            type = "text/plain; charset=utf-8"
+            putExtra(Intent.EXTRA_PROCESS_TEXT, selected)
+            putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, false)
+        }
+
+        val payload = requireNotNull(
+            ShareTextParser.parse(
+                intent = intent,
+                referrer = Uri.parse("android-app://com.example.mail"),
+            ),
+        )
+        assertEquals(ShareCaptureKind.SOURCE_QUOTE, payload.kind)
+        assertEquals("First line — café\nSecond line", payload.quote)
+        assertEquals("First line — café\nSecond line", payload.rawText)
+        assertNull(payload.noteBody)
+        assertNull(payload.url)
+        assertNull(payload.displayLabel)
+        assertEquals("com.example.mail", payload.referrerPackage)
+        assertEquals(
+            listOf(ContextContent.Source(quote = "First line — café\nSecond line")),
+            payload.contexts,
+        )
+    }
+
+    @Test
+    fun rejectsBlankMissingOrNonPlainTextActionProcessText() {
+        assertNull(
+            ShareTextParser.parse(
+                Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                    type = "text/plain"
+                },
+            ),
+        )
+        assertNull(
+            ShareTextParser.parse(
+                Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_PROCESS_TEXT, SpannableString(" \r\n\t "))
+                },
+            ),
+        )
+        assertNull(
+            ShareTextParser.parse(
+                Intent(Intent.ACTION_PROCESS_TEXT).apply {
+                    type = "text/html"
+                    putExtra(Intent.EXTRA_PROCESS_TEXT, "<b>hi</b>")
+                },
+            ),
+        )
+        assertNull(ShareTextParser.parseProcessText(null))
+        assertNull(ShareTextParser.parseProcessText("   "))
     }
 }

@@ -82,6 +82,8 @@ class ShareCaptureActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {
+        // Never return EXTRA_PROCESS_TEXT or modify source text in calling apps.
+        setResult(RESULT_CANCELED)
         discardImages()
         val uris = runCatching { incoming?.imageUris().orEmpty() }.getOrDefault(emptyList())
         if (uris.isNotEmpty()) {
