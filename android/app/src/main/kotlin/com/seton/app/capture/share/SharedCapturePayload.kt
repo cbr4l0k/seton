@@ -2,12 +2,12 @@ package com.seton.app.capture.share
 
 import com.seton.app.core.ContextContent
 
-/** Classification of an incoming `ACTION_SEND` payload. */
+/** Classification of an incoming `ACTION_SEND` or `ACTION_PROCESS_TEXT` payload. */
 enum class ShareCaptureKind {
     /** Quoted passage paired with a web URL (including Brave/Chrome `#:~:text=` deep links). */
     WEB_QUOTE,
 
-    /** Quoted passage from a non-URL source such as ReadEra (`More -> Share`). */
+    /** Quoted passage from a non-URL source such as ReadEra (`More -> Share`) or `ACTION_PROCESS_TEXT`. */
     SOURCE_QUOTE,
 
     /** Shared web URL with an optional title/display label (e.g. YouTube, Brave page share). */
@@ -19,7 +19,7 @@ enum class ShareCaptureKind {
 }
 
 /**
- * Typed representation of a parsed `ACTION_SEND` intent.
+ * Typed representation of a parsed `ACTION_SEND` or `ACTION_PROCESS_TEXT` intent.
  *
  * Designed to map directly onto [ContextContent] and prefilled note content for
  * the Quick-Capture UI (#73) while keeping raw metadata available for callers.
