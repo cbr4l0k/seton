@@ -16,6 +16,8 @@ pub struct CaptureContext {
     pub url_title_fetched_at: Option<String>,
     pub source_path: Option<String>,
     pub managed_path: Option<String>,
+    /// Lowercase SHA-256 of managed bytes, absent for unavailable images.
+    pub content_hash: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -37,6 +39,7 @@ impl From<seton_core::CaptureContext> for CaptureContext {
             url_title_error: value.url_title_error,
             url_title_fetched_at: value.url_title_fetched_at,
             source_path: value.source_path,
+            content_hash: value.managed_path.as_deref().and_then(image_hash),
             managed_path: value.managed_path,
             created_at: value.created_at,
             updated_at: value.updated_at,
@@ -356,5 +359,49 @@ impl From<seton_core::HighlightedText> for HighlightedText {
             })
             .collect();
         Self { text, highlights }
+    }
+}
+
+fn image_hash(path: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    std::io::copy(&mut file, &mut hash).ok()?;
+    Some(format!("{:x}", hash.finalize()))
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct TagSuggestion {
+    pub label: String,
+    pub score: i64,
+    pub use_count: i64,
+    pub related_score: i64,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct DayCount {
+    pub date: String,
+    pub count: u32,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct DayNotes {
+    pub date: String,
+    pub notes: Vec<RecentNote>,
+    pub total: u32,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct ReviewNotes {
+    pub notes: Vec<RecentNote>,
+    pub total: u32,
+}
+
+impl From<seton_core::ReviewNotes> for ReviewNotes {
+    fn from(page: seton_core::ReviewNotes) -> Self {
+        Self {
+            notes: page.notes.into_iter().map(Into::into).collect(),
+            total: page.total,
+        }
     }
 }

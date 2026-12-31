@@ -25,3 +25,18 @@ an image. Search highlights use Kotlin string offsets with an exclusive end.
 Deletion hides a note from live queries. Only `getNoteForSync` exposes the
 tombstone and its original deletion time. Starting sync reports `UNPAIRED`
 without launching a network client.
+
+Use `extractInlineTags` for draft text and pass the bootstrap snapshot's
+`knownTextContexts` and `textContextRelationships` to
+`rankTextContextSuggestions`. Refresh the snapshot after edits. Use
+`renameOrMergeTextContext` for explicit merges and `assignTags` with the
+note's last observed `updatedAt` for review queue edits.
+
+Calendar queries use local ISO dates (`YYYY-MM-DD`). Counts include both
+endpoints and omit empty days. Day and review totals include matches outside
+the returned page. Pass null to `listNotesByReview` for all live notes.
+
+Image contexts expose `contentHash` as lowercase SHA-256 of the managed file.
+It is null for non-images and unreadable files. A missing attachment leaves
+the note readable. Review state is available as `reviewedAt` on sync records.
+`triggerSync()` returns the current status without starting a transport.
