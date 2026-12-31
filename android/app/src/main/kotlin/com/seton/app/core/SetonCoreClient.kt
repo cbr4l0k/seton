@@ -1,0 +1,56 @@
+package com.seton.app.core
+
+import java.io.File
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Owns the process's single core instance. It opens on first use, and every
+ * call runs on [dispatcher], so any thread may call in.
+ *
+ * [filesDir] is a function because `Context.getFilesDir` itself touches disk.
+ */
+class SetonCoreClient(
+    private val factory: SetonCoreBridge.Factory,
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val filesDir: () -> File,
+) {
+    private val lifecycle = Mutex()
+    private var bridge: SetonCoreBridge? = null
+
+    suspend fun listRecentNotes(limit: Int = 50): List<RecentNote> = call { listRecentNotes(limit) }
+
+    suspend fun getNote(noteId: String): NoteDetail = call { getNote(noteId) }
+
+    suspend fun saveNote(input: SaveNoteInput): NoteDetail = call { saveNote(input) }
+
+    suspend fun deleteNote(noteId: String) = call { deleteNote(noteId) }
+
+    /** Does nothing until this device is paired. */
+    suspend fun resumeSync() = call {
+        if (syncState() == SyncState.Stopped) startSync()
+    }
+
+    suspend fun pauseSync() = call {
+        if (syncState() == SyncState.Running) stopSync()
+    }
+
+    /** Closes the core. A later call opens it again. */
+    suspend fun shutdown() = withContext(dispatcher) {
+        lifecycle.withLock {
+            bridge?.shutdown()
+            bridge = null
+        }
+    }
+
+    private suspend fun <T> call(block: suspend SetonCoreBridge.() -> T): T =
+        withContext(dispatcher) {
+            val open = lifecycle.withLock {
+                bridge ?: factory.open(filesDir()).also { bridge = it }
+            }
+            open.block()
+        }
+}
