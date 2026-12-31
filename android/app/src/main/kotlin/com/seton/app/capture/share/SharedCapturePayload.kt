@@ -2,7 +2,7 @@ package com.seton.app.capture.share
 
 import com.seton.app.core.ContextContent
 
-/** Classification of an incoming `ACTION_SEND` (`text/plain`) payload. */
+/** Classification of an incoming `ACTION_SEND` payload. */
 enum class ShareCaptureKind {
     /** Quoted passage paired with a web URL (including Brave/Chrome `#:~:text=` deep links). */
     WEB_QUOTE,
@@ -15,10 +15,11 @@ enum class ShareCaptureKind {
 
     /** General plain-text snippet without a URL or book-quote source. */
     PLAIN_TEXT,
+    IMAGE,
 }
 
 /**
- * Typed representation of a parsed `ACTION_SEND` (`text/plain`) intent.
+ * Typed representation of a parsed `ACTION_SEND` intent.
  *
  * Designed to map directly onto [ContextContent] and prefilled note content for
  * the Quick-Capture UI (#73) while keeping raw metadata available for callers.
@@ -33,13 +34,16 @@ data class SharedCapturePayload(
     val referrerPackage: String? = null,
     val rawText: String,
     val rawSubject: String? = null,
+    val images: List<SharedImage> = emptyList(),
 ) {
     val primaryContext: ContextContent?
         get() = contexts.firstOrNull()
 }
 
-/** State exposed by [ShareCaptureActivity] for Quick-Capture UI (#73) and future share types (#84). */
+/** State exposed by [ShareCaptureActivity] for Quick-Capture UI (#73). */
 sealed interface ShareCaptureState {
+    data object ReadingImages : ShareCaptureState
+    data class ImagesReady(val payload: SharedCapturePayload) : ShareCaptureState
     data class TextReady(val payload: SharedCapturePayload) : ShareCaptureState
     data object Unsupported : ShareCaptureState
 }
