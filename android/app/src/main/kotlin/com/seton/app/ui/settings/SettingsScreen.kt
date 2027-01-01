@@ -9,7 +9,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -26,6 +25,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.seton.app.R
 import com.seton.app.ui.assistant.AssistantSetup
 import com.seton.app.ui.assistant.AssistantViewModel
+import com.seton.app.ui.media.MediaSessionSetup
+import com.seton.app.ui.media.MediaSessionViewModel
 
 /** Each setting is a card in the column. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -33,9 +34,14 @@ import com.seton.app.ui.assistant.AssistantViewModel
 fun SettingsScreen(
     onClose: () -> Unit,
     assistant: AssistantViewModel = viewModel(factory = AssistantViewModel.Factory),
+    media: MediaSessionViewModel = viewModel(factory = MediaSessionViewModel.Factory),
 ) {
     val assistantActive by assistant.active.collectAsStateWithLifecycle()
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { assistant.refresh() }
+    val mediaEnabled by media.enabled.collectAsStateWithLifecycle()
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        assistant.refresh()
+        media.refresh()
+    }
 
     Scaffold(
         topBar = {
@@ -56,12 +62,9 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             AssistantSetup(assistantActive)
-            Text(
-                stringResource(R.string.assistant_without),
-                Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            // Closer to the card it is about than to the next one.
+            Supporting(R.string.assistant_without, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+            MediaSessionSetup(mediaEnabled)
         }
     }
 }
