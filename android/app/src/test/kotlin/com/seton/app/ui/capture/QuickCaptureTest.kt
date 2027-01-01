@@ -5,17 +5,23 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.FrameLayout
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.seton.app.SetonApplication
@@ -29,6 +35,7 @@ import com.seton.app.core.ContextContent
 import com.seton.app.core.NoteDetail
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -54,9 +61,14 @@ class QuickCaptureTest {
     private val temporaryImages
         get() = app.cacheDir.listFiles().orEmpty().filter { it.name.startsWith("shared-") }
 
+    /** Replace it to hold recognition back. */
+    private var reading = CompletableDeferred(Unit)
+
     private val ocr = object : OnDeviceOcrEngine {
-        override suspend fun recognize(bitmap: Bitmap?, cropSystemBars: Boolean, language: String) =
-            OcrResult("Words on screen", language, 0, false)
+        override suspend fun recognize(bitmap: Bitmap?, cropSystemBars: Boolean, language: String): OcrResult {
+            reading.await()
+            return OcrResult("Words on screen", language, 0, false)
+        }
 
         override fun recycle() = Unit
     }
@@ -157,6 +169,39 @@ class QuickCaptureTest {
     }
 
     @Test
+    fun imageIsShownAndCanBeSavedBeforeItsTextIsRead() {
+        reading = CompletableDeferred()
+        val bytes = png()
+        val activity = shareImage(bytes)
+        waitFor("Image")
+        compose.onNodeWithText("Image").assertIsOn()
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNodeWithText("Reading the text in the image…").performClick()
+        compose.onNodeWithText("Save").assertIsEnabled().performClick()
+        until { activity.isFinishing && temporaryImages.isEmpty() }
+        val stored = managedImages.single()
+        assertArrayEquals(bytes, stored.readBytes())
+        assertEquals(listOf(ContextContent.Image(stored.path)), notes().single().contexts.map { it.content })
+    }
+
+    @Test
+    fun correctedImageTextIsSavedWithoutTheImage() {
+        val activity = shareImage(png())
+        waitFor("Words on screen")
+        compose.onNodeWithText("Image").performClick()
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNode(hasSetTextAction() and hasContentDescription("Quote"))
+            .performTextReplacement("Words on a page")
+        compose.onNodeWithText("Save").performClick()
+        until { activity.isFinishing && temporaryImages.isEmpty() }
+        assertEquals(
+            listOf(ContextContent.Source(quote = "Words on a page")),
+            notes().single().contexts.map { it.content },
+        )
+        assertEquals(0, managedImages.size)
+    }
+
+    @Test
     fun failedSaveKeepsTheSheetAndLeavesNoImage() {
         val activity = shareImage(png())
         waitFor("Words on screen")
@@ -214,7 +259,7 @@ class QuickCaptureTest {
         waitFor("example.com")
         compose.onNode(hasText("Never mind")).assertDoesNotExist()
         compose.onNodeWithText("Screenshot").assertIsOff()
-        compose.onNodeWithText("Read screen text").performClick()
+        compose.onNodeWithText("Read text").performClick()
         waitFor("Words on screen")
         compose.onNodeWithText("Words on screen").performClick()
         compose.onNodeWithText("Save").performClick()
@@ -227,7 +272,8 @@ class QuickCaptureTest {
 
         show()
         waitFor("Screenshot")
-        compose.onNodeWithText("Screenshot").performClick()
+        // The dialog's padding makes the card narrow enough for "Read text" to reach its middle.
+        compose.onNodeWithText("Screenshot").performTouchInput { click(centerLeft + Offset(24f, 0f)) }
         compose.onNodeWithText("Save").performClick()
         until { hides == 3 }
         assertEquals("png", managedImages.single().extension)

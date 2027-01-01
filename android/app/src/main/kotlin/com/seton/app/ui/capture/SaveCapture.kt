@@ -32,9 +32,10 @@ internal suspend fun saveCapture(
     try {
         // seton-core only accepts managed images from this directory (AppPaths::from_root).
         val directory = File(app.filesDir, "capture-contexts/images")
-        val contexts = kept.map { item ->
+        val contexts = kept.mapNotNull { item ->
             when (item) {
                 is CaptureItem.Reference -> item.content
+                is CaptureItem.Reading -> null
                 is CaptureItem.Picture -> {
                     directory.mkdirs()
                     val name = UUID.randomUUID().toString()

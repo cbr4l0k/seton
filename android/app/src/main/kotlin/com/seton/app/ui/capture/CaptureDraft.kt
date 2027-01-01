@@ -7,6 +7,7 @@ import android.net.Uri
 import com.seton.app.capture.assist.AssistCaptureResult
 import com.seton.app.capture.share.SharedCapturePayload
 import com.seton.app.capture.share.ShareCaptureState
+import com.seton.app.capture.share.SharedImage
 import com.seton.app.core.ContextContent
 import java.io.File
 import java.io.IOException
@@ -15,8 +16,10 @@ import java.io.IOException
 internal data class CaptureDraft(
     val body: String = "",
     val items: List<CaptureItem> = emptyList(),
-    /** Shared images are still being read, so saving now would lose them. */
-    val readingImages: Boolean = false,
+    /** Shared images are still being copied in, so saving now would lose them. */
+    val importingImages: Boolean = false,
+    /** The user asked for the text on the screenshot, and there was none. */
+    val foundNoText: Boolean = false,
 )
 
 /** Something captured with the note. The user picks which ones to keep. */
@@ -29,6 +32,17 @@ internal sealed interface CaptureItem {
         override val key: String,
         val content: ContextContent,
         override val keepByDefault: Boolean = true,
+        /** The picture the quote was recognized in, so it may contain mistakes. */
+        val readFrom: PictureKind? = null,
+        /** What is playing, when the label of [content] runs it all together. */
+        val playing: Playing? = null,
+    ) : CaptureItem
+
+    /** Text still being recognized. The [Reference] that replaces it has the same [key]. */
+    data class Reading(
+        override val key: String,
+        val from: PictureKind,
+        override val keepByDefault: Boolean,
     ) : CaptureItem
 
     data class Picture(
@@ -38,14 +52,45 @@ internal sealed interface CaptureItem {
     ) : CaptureItem
 }
 
+internal data class Playing(val title: String, val artist: String?)
+
+internal enum class PictureKind { Screenshot, Shared }
+
+internal val ContextContent.quote: String?
+    get() = when (this) {
+        is ContextContent.Url -> quote
+        is ContextContent.Source -> quote
+        is ContextContent.Tag, is ContextContent.Image -> null
+    }
+
+/**
+ * This item with the user's version of its quote. Null if they cleared the quote
+ * and there was nothing else to it.
+ */
+internal fun CaptureItem.withQuote(edited: String?): CaptureItem? {
+    if (edited == null || this !is CaptureItem.Reference) return this
+    val quote = edited.trim().ifEmpty { null }
+    return when (content) {
+        is ContextContent.Url -> copy(content = content.copy(quote = quote))
+        // A book title or an app's name says nothing once the quote is gone.
+        is ContextContent.Source ->
+            if (quote == null && content.uri == null) null else copy(content = content.copy(quote = quote))
+        is ContextContent.Tag, is ContextContent.Image -> this
+    }
+}
+
 /** Pixels that are not stored yet. The functions block. */
 internal sealed interface CapturedImage {
+    val kind: PictureKind
+
     fun thumbnail(edge: Int): Bitmap
 
     /** Writes the image into [directory] under [name] and returns the new file. */
     fun writeTo(directory: File, name: String): File
 
     data class Screenshot(val bitmap: Bitmap) : CapturedImage {
+        override val kind get() = PictureKind.Screenshot
+
         override fun thumbnail(edge: Int) = bitmap
 
         override fun writeTo(directory: File, name: String) = File(directory, "$name.png").also { file ->
@@ -58,6 +103,8 @@ internal sealed interface CapturedImage {
     }
 
     data class Shared(val original: File) : CapturedImage {
+        override val kind get() = PictureKind.Shared
+
         override fun thumbnail(edge: Int): Bitmap =
             ImageDecoder.decodeBitmap(ImageDecoder.createSource(original)) { decoder, info, _ ->
                 decoder.setTargetSampleSize((minOf(info.size.width, info.size.height) / edge).coerceAtLeast(1))
@@ -79,46 +126,62 @@ internal sealed interface CapturedImage {
 /** Null when there is nothing to capture and the activity is closing. */
 internal fun ShareCaptureState.toDraft(): CaptureDraft? = when (this) {
     ShareCaptureState.Unsupported -> null
-    ShareCaptureState.ReadingImages -> CaptureDraft(readingImages = true)
+    is ShareCaptureState.ReadingImages -> CaptureDraft(
+        items = images.toPictures() + CaptureItem.Reading(PICTURE_TEXT, PictureKind.Shared, keepByDefault = true),
+        importingImages = images.isEmpty(),
+    )
     is ShareCaptureState.TextReady -> payload.toDraft()
     is ShareCaptureState.ImagesReady -> payload.toDraft()
 }
 
 private fun SharedCapturePayload.toDraft(): CaptureDraft {
-    val references = contexts.mapIndexed { i, content -> CaptureItem.Reference("context-$i", content) }
-    val pictures = images.mapIndexed { i, image ->
-        CaptureItem.Picture("image-$i", CapturedImage.Shared(image.original), image.keepByDefault)
+    if (images.isEmpty()) {
+        return CaptureDraft(
+            body = noteBody.orEmpty(),
+            items = contexts.mapIndexed { i, content -> CaptureItem.Reference("context-$i", content) },
+        )
     }
     // Words read from a picture are quoted from it. They also arrive late, when
     // the user may already be typing, so they never go in the note itself.
-    val pictureText = noteBody?.takeIf { images.isNotEmpty() }?.let {
-        CaptureItem.Reference("image-text", ContextContent.Source(quote = it))
+    val text = (quote ?: noteBody)?.let {
+        CaptureItem.Reference(PICTURE_TEXT, ContextContent.Source(quote = it), readFrom = PictureKind.Shared)
     }
-    return CaptureDraft(
-        body = noteBody.orEmpty().takeIf { images.isEmpty() }.orEmpty(),
-        items = references + pictures + listOfNotNull(pictureText),
-    )
+    return CaptureDraft(items = images.toPictures() + listOfNotNull(text))
+}
+
+private fun List<SharedImage>.toPictures() = mapIndexed { i, image ->
+    CaptureItem.Picture("image-$i", CapturedImage.Shared(image.original), image.keepByDefault)
 }
 
 /**
  * Keeps what the user was clearly pointing at: a selection, a page, a document,
  * or media from the app in front. The rest of the screen is offered, not kept.
+ *
+ * [askedToRead] is set once the user has asked for the text on the screenshot.
  */
 internal fun assistDraft(
     capture: AssistCaptureResult?,
     screenshot: Bitmap?,
     appLabel: String? = null,
+    askedToRead: Boolean = false,
 ): CaptureDraft {
     val items = buildList {
         if (capture != null) {
             addAll(capture.references(appLabel))
-            capture.screenshotOcr?.takeIf { it.isSuccess && it.text.isNotBlank() }?.let {
+            // Asked for by the user, rather than read because the app exposed no text.
+            val keepText = !capture.needsScreenshotOcrFallback
+            val ocr = capture.screenshotOcr
+            if (ocr == null) {
+                if (screenshot != null && (askedToRead || capture.needsScreenshotOcrFallback)) {
+                    add(CaptureItem.Reading(SCREEN_TEXT, PictureKind.Screenshot, keepText))
+                }
+            } else if (ocr.isSuccess && ocr.text.isNotBlank()) {
                 add(
                     CaptureItem.Reference(
-                        "screen-text",
-                        ContextContent.Source(quote = it.text.trim(), label = appLabel),
-                        // Asked for by the user, rather than read because the app exposed no text.
-                        keepByDefault = !capture.needsScreenshotOcrFallback,
+                        SCREEN_TEXT,
+                        ContextContent.Source(quote = ocr.text.trim(), label = appLabel),
+                        keepByDefault = keepText,
+                        readFrom = PictureKind.Screenshot,
                     )
                 )
             }
@@ -127,7 +190,8 @@ internal fun assistDraft(
             add(CaptureItem.Picture("screenshot", CapturedImage.Screenshot(screenshot), keepByDefault = false))
         }
     }
-    return CaptureDraft(items = items)
+    val foundNothing = askedToRead && capture?.screenshotOcr != null && items.none { it.key == SCREEN_TEXT }
+    return CaptureDraft(items = items, foundNoText = foundNothing)
 }
 
 private fun AssistCaptureResult.references(appLabel: String?): List<CaptureItem.Reference> {
@@ -164,7 +228,12 @@ private fun AssistCaptureResult.references(appLabel: String?): List<CaptureItem.
             keepByDefault = it.packageName == packageName,
         )
     }
-    return listOfNotNull(page?.let { CaptureItem.Reference("page", it) }, playing)
+    val video = media?.takeIf { it.timestampedUrl != null }?.session?.let { session ->
+        session.title?.let { Playing(it, session.artist) }
+    }
+    return listOfNotNull(page?.let { CaptureItem.Reference("page", it, playing = video) }, playing)
 }
 
+private const val PICTURE_TEXT = "image-text"
+private const val SCREEN_TEXT = "screen-text"
 private val WEB_SCHEMES = setOf("http", "https")

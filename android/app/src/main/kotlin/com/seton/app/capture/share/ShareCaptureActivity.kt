@@ -121,12 +121,18 @@ class ShareCaptureActivity : ComponentActivity() {
         val uris = runCatching { incoming?.imageUris().orEmpty() }.getOrDefault(emptyList())
         if (uris.isNotEmpty()) {
             val source = ShareTextParser.extractReferrerPackage(referrer) ?: callingPackage
-            _captureState.value = ShareCaptureState.ReadingImages
+            _captureState.value = ShareCaptureState.ReadingImages()
             imageJob = lifecycleScope.launch(Dispatchers.IO) {
                 val files = mutableListOf<File>()
                 try {
                     val payload = try {
-                        engineFactory().use { readImages(applicationContext, uris, source, it, files) }
+                        engineFactory().use { engine ->
+                            readImages(applicationContext, uris, source, engine, files) { images ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    _captureState.value = ShareCaptureState.ReadingImages(images)
+                                }
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {

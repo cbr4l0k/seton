@@ -3,6 +3,7 @@ package com.seton.app.ui.capture
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.seton.app.capture.assist.AssistCaptureResult
 import com.seton.app.capture.assist.AssistContextExtractor
 import com.seton.app.capture.assist.AssistNodeSummary
 import com.seton.app.capture.media.MediaPlaybackState
@@ -11,6 +12,7 @@ import com.seton.app.capture.media.MediaUrlCorrelator
 import com.seton.app.capture.ocr.OcrResult
 import com.seton.app.core.ContextContent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +38,25 @@ class AssistDraftTest {
         assertEquals(listOf("screen-text", "screenshot"), draft.items.map { it.key })
         assertTrue(kept(draft).isEmpty())
         assertTrue(assistDraft(null, null).items.isEmpty())
+    }
+
+    @Test
+    fun screenTextIsAnnouncedWhileItIsRead() {
+        val screenshot = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        fun reading(capture: AssistCaptureResult, asked: Boolean = false) =
+            assistDraft(capture, screenshot, askedToRead = asked).items.filterIsInstance<CaptureItem.Reading>()
+
+        // Read unasked, it must not hold up saving.
+        assertFalse(reading(empty.copy(needsScreenshotOcrFallback = true)).single().keepByDefault)
+        val readable = empty.copy(needsScreenshotOcrFallback = false)
+        assertTrue(reading(readable).isEmpty())
+        assertTrue(reading(readable, asked = true).single().keepByDefault)
+
+        val blank = assistDraft(
+            readable.copy(screenshotOcr = OcrResult(" ", "eng", 0, false)), screenshot, askedToRead = true,
+        )
+        assertTrue(blank.foundNoText)
+        assertEquals(listOf("screenshot"), blank.items.map { it.key })
     }
 
     @Test

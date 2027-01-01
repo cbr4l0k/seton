@@ -41,6 +41,15 @@
     <string name="capture_save_failed">Your note couldn’t be saved. Try again.</string>
     <string name="capture_screenshot">Screenshot</string>
     <string name="capture_image">Image</string>
-    <string name="capture_reading_images">Reading the image…</string>
-    <string name="capture_read_screen">Read screen text</string>
+    <string name="capture_reading_image">Reading the text in the image…</string>
+    <string name="capture_reading_screen">Reading the text on screen…</string>
+    <string name="capture_no_text">No text found on the screen.</string>
+    <string name="capture_read_from_image">Read from the image</string>
+    <string name="capture_read_from_screen">Read from the screenshot</string>
+    <string name="capture_edit_quote">Edit</string>
+    <string name="capture_edit_done">Done</string>
+    <string name="capture_quote_field">Quote</string>
+    <string name="capture_opens_at_quote">Opens at the quote</string>
+    <string name="capture_timestamp">@ %s</string>
+    <string name="capture_read_screen">Read text</string>
 </resources>

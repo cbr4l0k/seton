@@ -12,12 +12,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.core.view.drawToBitmap
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -30,7 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Writes the images behind `android/docs/quick-capture.png`. */
+/** Writes the images behind `android/docs/quick-capture.png` and `quick-capture-chips.png`. */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class QuickCaptureScreenshotTest {
@@ -50,6 +55,68 @@ class QuickCaptureScreenshotTest {
     @Test
     @Config(sdk = [36], qualifiers = "w411dp-h731dp-notnight-420dpi")
     fun light() = capture("light")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h731dp-night-420dpi")
+    fun chipsDark() = captureChips("dark")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h731dp-notnight-420dpi")
+    fun chipsLight() = captureChips("light")
+
+    private fun captureChips(theme: String) {
+        var items by mutableStateOf<List<CaptureItem>?>(null)
+        compose.setContent {
+            SetonTheme {
+                Box {
+                    Page()
+                    items?.let {
+                        key(it) {
+                            QuickCaptureSheet(CaptureDraft(items = it), onSaved = {}, onDismiss = {}, onReadScreen = {})
+                        }
+                    }
+                }
+            }
+        }
+        val page = render()
+        items = listOf(
+            CaptureItem.Reference(
+                "quote",
+                ContextContent.Url(
+                    "https://www.gutenberg.org/files/205#:~:text=I%20went", "Walden", quote.quote,
+                ),
+            ),
+            CaptureItem.Reference(
+                "link", ContextContent.Url("https://www.thoreausociety.org/visit", "Visiting Walden Pond"),
+            ),
+            CaptureItem.Reference(
+                "media",
+                ContextContent.Source(
+                    label = "Walden, read aloud", mediaArtist = "LibriVox", mediaPositionMs = 754_000,
+                ),
+            ),
+            CaptureItem.Picture("screenshot", CapturedImage.Screenshot(page), keepByDefault = false),
+        )
+        write("chips-$theme")
+
+        val file = CapturedImage.Screenshot(page).writeTo(compose.activity.cacheDir, "page-$theme")
+        val image = CaptureItem.Picture("image", CapturedImage.Shared(file), keepByDefault = true)
+        items = listOf(image, CaptureItem.Reading("text", PictureKind.Shared, keepByDefault = true))
+        compose.onNode(hasSetTextAction()).performTextInput("The choosing, not the woods.")
+        write("reading-$theme")
+
+        items = listOf(
+            image.copy(keepByDefault = false),
+            CaptureItem.Reference(
+                "text",
+                ContextContent.Source(quote = quote.quote!!.replace("the woods", "tbe woods")),
+                readFrom = PictureKind.Shared,
+            ),
+        )
+        compose.onNodeWithText("Edit").performClick()
+        compose.onNode(hasSetTextAction() and hasContentDescription("Quote")).performTextReplacement(quote.quote!!)
+        write("editing-$theme")
+    }
 
     private fun capture(theme: String) {
         // The screenshot offered is the page itself, as the assistant would take it.

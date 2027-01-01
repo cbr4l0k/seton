@@ -8,6 +8,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![Quick-Capture over another app, in the dark and light themes](docs/quick-capture.png)
 
+![What was captured, text being read from an image, and that text being corrected, in both themes](docs/quick-capture-chips.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -43,6 +45,10 @@ screenshots to `app/build/outputs/screenshots`.
 `ShareCaptureActivity` each turn what they captured into a `CaptureDraft` and show
 it. Nothing is written until the user taps Save: `saveCapture` is the only path to
 storage, and it copies only the images the user kept.
+
+Each `CaptureItem` is a card the user can keep, drop or, if it has a quote, edit.
+`CaptureItem.Reading` holds the place of text that is still being recognized. Save
+waits for it only while it is ticked.
 
 ## Rules
 
