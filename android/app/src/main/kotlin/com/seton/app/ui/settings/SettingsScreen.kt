@@ -37,6 +37,7 @@ fun SettingsScreen(
     media: MediaSessionViewModel = viewModel(factory = MediaSessionViewModel.Factory),
 ) {
     val assistantActive by assistant.active.collectAsStateWithLifecycle()
+    val batteryUnrestricted by assistant.batteryUnrestricted.collectAsStateWithLifecycle()
     val mediaEnabled by media.enabled.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         assistant.refresh()
@@ -61,7 +62,7 @@ fun SettingsScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            AssistantSetup(assistantActive)
+            AssistantSetup(assistantActive, batteryUnrestricted)
             // Closer to the card it is about than to the next one.
             Supporting(R.string.assistant_without, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
             MediaSessionSetup(mediaEnabled)

@@ -20,6 +20,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![The Digital Assistant card above the notes, then Settings before and after Seton is the assistant, in both themes](docs/assistant-onboarding.png)
 
+![The background guide open in the Digital assistant card, with battery use limited, then with no restrictions, in both themes](docs/assistant-background.png)
+
 ![The Media timestamps card in Settings, off with the restricted settings guide open, then enabled, in both themes](docs/media-session-settings.png)
 
 ## Build
@@ -71,13 +73,19 @@ once each. The vocabulary is read once per sheet, and seton-core ranks it in mem
 
 `AssistantCard` sits above the notes in Recent until it is dismissed, and
 `AssistantSetup` is always in Settings. New settings go in `SettingsScreen` as cards,
-with `SetupCard` for anything turned on in Android's settings.
+with `SetupCard` for anything turned on in Android's settings and `SetupGuide` for steps
+that only some phones need.
 
 - **`AssistantStatus` asks whether Seton's voice interaction service is active.** That is
   what lets it see the screen. Both screens ask again on `ON_RESUME`.
 - **Opening Android's settings tries three screens,** from assistant settings to the main
   page, since some phones leave out the specific ones.
 - **Dismissing the card is stored in `SharedPreferences`,** not with the notes.
+- **The background guide is only in Settings.** Xiaomi phones, and some others, freeze Seton
+  seconds after it is left, and then the assistant can't open. `BatteryOptimizationStatus`
+  asks whether the battery limits are lifted, again on `ON_RESUME`. Nothing says whether
+  autostart is on, so the guide always lists it.
+- **Never add `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`.** The guide opens App info instead.
 
 ## Media timestamps
 

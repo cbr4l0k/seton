@@ -3,6 +3,8 @@ package com.seton.app.ui.settings
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.annotation.StringRes
 
@@ -21,3 +23,7 @@ internal fun Context.openFirst(@StringRes failed: Int, vararg screens: Intent) {
     }
     if (!opened) Toast.makeText(this, failed, Toast.LENGTH_LONG).show()
 }
+
+/** Seton's own page in Android's settings. */
+internal fun Context.appInfo() =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))

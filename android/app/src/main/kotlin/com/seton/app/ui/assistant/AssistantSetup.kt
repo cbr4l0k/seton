@@ -28,6 +28,8 @@ import com.seton.app.R
 import com.seton.app.ui.settings.Body
 import com.seton.app.ui.settings.SecondaryButton
 import com.seton.app.ui.settings.SetupCard
+import com.seton.app.ui.settings.SetupGuide
+import com.seton.app.ui.settings.Step
 import com.seton.app.ui.settings.Supporting
 
 /** The short version, above the notes until it is dismissed. */
@@ -54,7 +56,7 @@ internal fun AssistantCard(active: Boolean, onDismiss: () -> Unit, modifier: Mod
 
 /** Everything about the assistant, for Settings. */
 @Composable
-internal fun AssistantSetup(active: Boolean, modifier: Modifier = Modifier) {
+internal fun AssistantSetup(active: Boolean, batteryUnrestricted: Boolean, modifier: Modifier = Modifier) {
     AssistantSurface(active, modifier) {
         Body(if (active) R.string.assistant_active_body else R.string.assistant_setup_body)
         Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -71,6 +73,23 @@ internal fun AssistantSetup(active: Boolean, modifier: Modifier = Modifier) {
             Body(R.string.assistant_steps)
             EnableButton(Modifier.fillMaxWidth())
         }
+        BackgroundGuide(batteryUnrestricted)
+    }
+}
+
+/** Some phones freeze Seton seconds after it is left, and then the assistant can't open. */
+@Composable
+private fun BackgroundGuide(unrestricted: Boolean) {
+    val context = LocalContext.current
+    SetupGuide(
+        R.string.background_guide,
+        if (unrestricted) R.string.background_unrestricted else R.string.background_restricted,
+    ) {
+        Supporting(R.string.background_body)
+        Step(1, if (unrestricted) R.string.background_battery_done else R.string.background_battery, unrestricted)
+        Step(2, R.string.background_autostart)
+        SecondaryButton(R.string.app_info_open) { context.openBackgroundSettings() }
+        Supporting(R.string.background_unknown)
     }
 }
 
