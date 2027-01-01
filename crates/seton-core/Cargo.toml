@@ -7,14 +7,32 @@ license.workspace = true
 [features]
 default = ["url-title-worker"]
 url-title-worker = ["dep:reqwest"]
-# Reserved for encrypted sync networking.
-sync-net = []
+# Encrypted sync networking (WebDAV & Relay transports over rustls).
+sync-net = [
+    "dep:base64",
+    "dep:percent-encoding",
+    "dep:reqwest",
+    "dep:roxmltree",
+    "dep:rustls",
+    "dep:rustls-pki-types",
+    "dep:subtle",
+    "dep:url",
+    "dep:webpki-roots",
+]
 
 [dependencies]
+base64 = { version = "0.22", optional = true }
 chacha20poly1305 = "0.10"
 getrandom = "0.3"
 hkdf = "0.12"
 hmac = "0.12"
+percent-encoding = { version = "2", optional = true }
+roxmltree = { version = "0.21", optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+rustls-pki-types = { version = "1", features = ["std"], optional = true }
+subtle = { version = "2", optional = true }
+url = { version = "2", optional = true }
+webpki-roots = { version = "0.26", optional = true }
 zeroize = { version = "1", features = ["derive"] }
 chrono.workspace = true
 latex-rust.workspace = true
@@ -33,5 +51,13 @@ uuid.workspace = true
 dirs.workspace = true
 
 [dev-dependencies]
+bytes = "1"
 hex = "0.4"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen = "0.13"
 tempfile.workspace = true
+tokio = { version = "1.50.0", features = ["net", "io-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
