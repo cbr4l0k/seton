@@ -33,7 +33,7 @@ internal suspend fun saveCapture(
     try {
         // seton-core only accepts managed images from this directory (AppPaths::from_root).
         val directory = File(app.filesDir, "capture-contexts/images")
-        val contexts = kept.mapNotNull { item ->
+        val contexts = mergeDocumentAndOcrSources(kept.mapNotNull { item ->
             when (item) {
                 is CaptureItem.Reference -> item.content
                 is CaptureItem.Reading -> null
@@ -51,7 +51,7 @@ internal suspend fun saveCapture(
                     ContextContent.Image(written.last().path)
                 }
             }
-        }
+        })
         val notes = app.container.notes
         val labels = (tags + notes.inlineTags(body)).distinctBy { it.lowercase() }
         notes.saveNote(SaveNoteInput(noteId, body, contexts + labels.map(ContextContent::Tag)))
@@ -63,5 +63,29 @@ internal suspend fun saveCapture(
         if (e !is SetonCoreException && e !is IOException) throw e
         written.forEach(File::delete)
         false
+    }
+}
+
+/**
+ * When a document source (with a URI and no inline selection) is saved alongside
+ * an OCR quote (no URI, no media metadata), combine them into one source context
+ * instead of storing two fragmented rows.
+ */
+internal fun mergeDocumentAndOcrSources(contexts: List<ContextContent>): List<ContextContent> {
+    val docIndex = contexts.indexOfFirst {
+        it is ContextContent.Source && it.uri != null && it.quote == null && it.mediaPositionMs == null
+    }
+    val ocrIndex = contexts.indexOfFirst {
+        it is ContextContent.Source && it.uri == null && !it.quote.isNullOrBlank() && it.mediaPositionMs == null
+    }
+    if (docIndex < 0 || ocrIndex < 0 || docIndex == ocrIndex) return contexts
+    val doc = contexts[docIndex] as ContextContent.Source
+    val ocr = contexts[ocrIndex] as ContextContent.Source
+    return contexts.mapIndexedNotNull { index, item ->
+        when (index) {
+            docIndex -> doc.copy(quote = ocr.quote)
+            ocrIndex -> null
+            else -> item
+        }
     }
 }

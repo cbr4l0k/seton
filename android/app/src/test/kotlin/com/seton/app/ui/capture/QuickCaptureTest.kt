@@ -228,7 +228,7 @@ class QuickCaptureTest {
         var hides = 0
         val session = object : SetonVoiceInteractionSession(app, ocr) {
             override fun getWindow() = dialog
-            override fun hide() { hides++ }
+            override fun finish() { hides++ }
         }
         compose.runOnUiThread {
             val content = session.onCreateContentView()

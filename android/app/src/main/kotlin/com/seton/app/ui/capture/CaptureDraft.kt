@@ -206,11 +206,15 @@ private fun AssistCaptureResult.references(appLabel: String?): List<CaptureItem.
             displayLabel = media?.takeIf { it.timestampedUrl != null }?.displayLabel,
             quote = quote,
         )
-        document != null -> ContextContent.Source(
-            quote = quote,
-            label = document.lastPathSegment?.substringAfterLast('/') ?: appLabel,
-            uri = document.toString(),
-        )
+        document != null -> {
+            val segment = document.lastPathSegment?.substringAfterLast('/')?.trim()
+            val readable = segment?.takeUnless { it.isEmpty() || it.all(Char::isDigit) }
+            ContextContent.Source(
+                quote = quote,
+                label = readable ?: appLabel,
+                uri = document.toString(),
+            )
+        }
         quote != null -> ContextContent.Source(quote = quote, label = appLabel)
         else -> null
     }

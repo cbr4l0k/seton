@@ -29,7 +29,7 @@ class AssistSessionLifecycleTest {
     private var hides = 0
     private val session = object : SetonVoiceInteractionSession(app) {
         override fun getWindow() = dialog
-        override fun hide() { hides++ }
+        override fun finish() { hides++ }
     }
     private val controller = session.lifecycle
     private fun bitmap() = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
