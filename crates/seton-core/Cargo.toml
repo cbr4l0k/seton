@@ -11,6 +11,11 @@ url-title-worker = ["dep:reqwest"]
 sync-net = []
 
 [dependencies]
+chacha20poly1305 = "0.10"
+getrandom = "0.3"
+hkdf = "0.12"
+hmac = "0.12"
+zeroize = { version = "1", features = ["derive"] }
 chrono.workspace = true
 latex-rust.workspace = true
 log.workspace = true
@@ -27,4 +32,5 @@ uuid.workspace = true
 dirs.workspace = true
 
 [dev-dependencies]
+hex = "0.4"
 tempfile.workspace = true
