@@ -20,6 +20,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![The Digital Assistant card above the notes, then Settings before and after Seton is the assistant, in both themes](docs/assistant-onboarding.png)
 
+![The Media timestamps card in Settings, off with the restricted settings guide open, then enabled, in both themes](docs/media-session-settings.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -68,13 +70,25 @@ once each. The vocabulary is read once per sheet, and seton-core ranks it in mem
 ## Digital assistant setup
 
 `AssistantCard` sits above the notes in Recent until it is dismissed, and
-`AssistantSetup` is always in Settings. New settings go in `SettingsScreen` as cards.
+`AssistantSetup` is always in Settings. New settings go in `SettingsScreen` as cards,
+with `SetupCard` for anything turned on in Android's settings.
 
 - **`AssistantStatus` asks whether Seton's voice interaction service is active.** That is
   what lets it see the screen. Both screens ask again on `ON_RESUME`.
 - **Opening Android's settings tries three screens,** from assistant settings to the main
   page, since some phones leave out the specific ones.
 - **Dismissing the card is stored in `SharedPreferences`,** not with the notes.
+
+## Media timestamps
+
+`MediaSessionSetup` is a card in Settings and nowhere else. Capture works without it and
+never asks for it.
+
+- **`MediaSessionStatus` asks whether `SetonMediaTokenService` has notification access.**
+  Android requires that to say what is playing. The service reads no notifications. The
+  screen asks again on `ON_RESUME`.
+- **The restricted settings guide is shown only while this is off.** Android 13 and later
+  can block notification access for a sideloaded APK until the user allows it in App info.
 
 ## Search
 
