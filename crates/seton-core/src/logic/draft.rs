@@ -385,6 +385,7 @@ mod tests {
             url_title_fetched_at: None,
             source_path: None,
             managed_path: None,
+            image_sha256: None,
             created_at: "2026-01-01T00:00:00Z".into(),
             updated_at: "2026-01-01T00:00:00Z".into(),
         }

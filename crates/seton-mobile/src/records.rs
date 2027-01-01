@@ -39,7 +39,9 @@ impl From<seton_core::CaptureContext> for CaptureContext {
             url_title_error: value.url_title_error,
             url_title_fetched_at: value.url_title_fetched_at,
             source_path: value.source_path,
-            content_hash: value.managed_path.as_deref().and_then(image_hash),
+            content_hash: value
+                .image_sha256
+                .or_else(|| value.managed_path.as_deref().and_then(image_hash)),
             managed_path: value.managed_path,
             created_at: value.created_at,
             updated_at: value.updated_at,
