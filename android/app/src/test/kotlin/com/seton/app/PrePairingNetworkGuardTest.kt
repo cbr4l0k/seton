@@ -9,6 +9,7 @@ import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.seton.app.core.ContextContent
+import com.seton.app.core.DayNotes
 import com.seton.app.core.NoteDetail
 import com.seton.app.core.NoteSearchResult
 import com.seton.app.core.RecentNote
@@ -27,6 +28,7 @@ import java.net.SocketAddress
 import java.net.URI
 import java.net.URL
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -153,6 +155,8 @@ class PrePairingNetworkGuardTest {
             override suspend fun saveNote(input: SaveNoteInput) = emptyNote
             override suspend fun deleteNote(noteId: String) = Unit
             override suspend fun searchNotes(query: String, tags: List<String>) = emptyList<NoteSearchResult>()
+            override suspend fun countNotesByDay(from: LocalDate, to: LocalDate) = emptyMap<LocalDate, Int>()
+            override suspend fun listNotesOnDay(date: LocalDate) = DayNotes(date, emptyList(), 0)
             override suspend fun tagVocabulary() = TagVocabulary()
             override suspend fun rankTags(
                 query: String,

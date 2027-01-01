@@ -87,7 +87,7 @@ internal fun SwipeableNoteCard(
     ) {
         NoteCard(
             note,
-            now,
+            relativeTime(note.updatedAt, now),
             onOpen,
             onMarkReviewed,
             Modifier.semantics {
@@ -118,12 +118,13 @@ private fun SwipeBackground(direction: SwipeToDismissBoxValue) {
     }
 }
 
+/** [time] is the time to show, already formatted. Without [onMarkReviewed] there is no button for it. */
 @Composable
 internal fun NoteCard(
     note: RecentNote,
-    now: Instant,
+    time: String,
     onOpen: () -> Unit,
-    onMarkReviewed: () -> Unit,
+    onMarkReviewed: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Surface(
@@ -145,9 +146,9 @@ internal fun NoteCard(
                 Modifier.fillMaxWidth().heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                NoteDetails(note.reviewed, note.updatedAt, note.contextKinds, now)
+                NoteDetails(note.reviewed, time, note.contextKinds)
                 Spacer(Modifier.weight(1f))
-                if (!note.reviewed) {
+                if (!note.reviewed && onMarkReviewed != null) {
                     IconButton(onClick = onMarkReviewed) {
                         Icon(
                             painterResource(R.drawable.ic_check),
@@ -164,9 +165,8 @@ internal fun NoteCard(
 @Composable
 internal fun RowScope.NoteDetails(
     reviewed: Boolean,
-    updatedAt: Instant,
+    time: String,
     contextKinds: Set<ContextKind>,
-    now: Instant,
 ) {
     val unreviewed = stringResource(R.string.filter_unreviewed)
     if (!reviewed) {
@@ -179,7 +179,7 @@ internal fun RowScope.NoteDetails(
         )
     }
     Text(
-        relativeTime(updatedAt, now),
+        time,
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )

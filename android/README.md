@@ -14,6 +14,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![Search results with matches marked in text, quotes, links and tags, then narrowed by a tag, in both themes](docs/search.png)
 
+![A month shaded by how many notes each day has, with one day's notes below, and a day without notes, in both themes](docs/calendar.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -73,6 +75,16 @@ Tapping a tag or clearing the field doesn't wait.
 - **Matches in quotes are marked in Kotlin.** seton-core finds them but doesn't say
   where. `SearchWords` follows the same rules as the FTS5 index, and is also how
   `LocalCoreBridge` searches.
+
+## Calendar
+
+- **Days come from seton-core.** A note belongs to the day it was created on in the
+  phone's time zone, and editing it later doesn't move it. `UniFfiCoreBridge` passes
+  plain dates. `LocalCoreBridge` does the same grouping with `java.time`.
+- **Shades have fixed steps:** 0, 1, 2–3, 4–7 and 8 or more notes, as in `density` in
+  seton-core, so a shade means the same in every month.
+- **Changing the month keeps the chosen day** and its notes. Today changes both.
+- **seton-core lists at most 200 notes for a day.** The header says so when it cuts.
 
 ## Rules
 

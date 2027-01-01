@@ -6,6 +6,8 @@ import android.database.SQLException
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.UUID
 
 /**
@@ -121,6 +123,29 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
             .take(SEARCH_LIMIT)
     }
 
+    override suspend fun countNotesByDay(from: LocalDate, to: LocalDate): Map<LocalDate, Int> = guarded {
+        val zone = ZoneId.systemDefault()
+        db.rawQuery("SELECT created_at FROM notes WHERE ${createdBetween(from, to, zone)}", null)
+            .mapRows { Instant.ofEpochMilli(getLong(0)).atZone(zone).toLocalDate() }
+            .groupingBy { it }.eachCount()
+    }
+
+    override suspend fun listNotesOnDay(date: LocalDate): DayNotes = guarded {
+        val onDay = createdBetween(date, date, ZoneId.systemDefault())
+        DayNotes(
+            date = date,
+            notes = list("$onDay ORDER BY created_at DESC, id DESC", DAY_LIMIT),
+            total = db.rawQuery("SELECT COUNT(*) FROM notes WHERE $onDay", null).mapRows { getInt(0) }.single(),
+        )
+    }
+
+    /** Days can be 23 or 25 hours long, so both ends are looked up in [zone]. */
+    private fun createdBetween(from: LocalDate, to: LocalDate, zone: ZoneId): String {
+        val start = from.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = to.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return "deleted_at IS NULL AND created_at >= $start AND created_at < $end"
+    }
+
     override suspend fun tagVocabulary(): TagVocabulary = guarded {
         val byNote = db.rawQuery(
             "SELECT note_id, value FROM capture_contexts JOIN notes ON notes.id = note_id " +
@@ -153,7 +178,7 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
 
     private fun list(where: String, limit: Int): List<RecentNote> =
         db.rawQuery(
-            "SELECT id, body, updated_at, reviewed_at IS NOT NULL FROM notes WHERE $where LIMIT ?",
+            "SELECT id, body, updated_at, reviewed_at IS NOT NULL, created_at FROM notes WHERE $where LIMIT ?",
             arrayOf(limit.toString()),
         ).mapRows {
             val id = getString(0)
@@ -161,6 +186,7 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
             RecentNote(
                 id = id,
                 preview = previewOf(getString(1)),
+                createdAt = Instant.ofEpochMilli(getLong(4)),
                 updatedAt = Instant.ofEpochMilli(getLong(2)),
                 tags = contexts.mapNotNull { (it.content as? ContextContent.Tag)?.label },
                 reviewed = getInt(3) == 1,
@@ -314,6 +340,9 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
 
         /** `DEFAULT_SEARCH_LIMIT` in seton-core. */
         private const val SEARCH_LIMIT = 24
+
+        /** `DEFAULT_DAY_FILTER_LIMIT` in seton-core. */
+        private const val DAY_LIMIT = 200
 
         private fun previewOf(body: String): String =
             if (body.codePointCount(0, body.length) <= PREVIEW_LENGTH) {

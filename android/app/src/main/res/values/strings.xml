@@ -36,6 +36,21 @@
     <string name="search_empty_tags_body">Try fewer words, or take off a tag.</string>
     <string name="search_in_quote">Found in a quote</string>
     <string name="search_in_source">Found in a source</string>
+    <string name="calendar_title">Calendar</string>
+    <string name="calendar_today">Today</string>
+    <string name="calendar_previous">Previous month</string>
+    <string name="calendar_next">Next month</string>
+    <string name="calendar_fewer">Fewer</string>
+    <string name="calendar_more">More</string>
+    <plurals name="note_count">
+        <item quantity="one">%d note</item>
+        <item quantity="other">%d notes</item>
+    </plurals>
+    <string name="calendar_no_notes">No notes</string>
+    <string name="calendar_day">%1$s, %2$s</string>
+    <string name="calendar_empty_title">No notes on this day</string>
+    <string name="calendar_empty_body">Days with notes are shaded. The stronger the shade, the more you wrote.</string>
+    <string name="calendar_cut">Showing the latest %1$d of %2$d.</string>
     <string name="editor_hint">Start writing</string>
     <string name="editor_load_failed">This note couldn’t be opened. It may have been deleted.</string>
     <string name="editor_save_failed">Your changes couldn’t be saved. Try again.</string>

@@ -1,5 +1,6 @@
 package com.seton.app.core
 
+import java.time.LocalDate
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -22,6 +23,11 @@ class NoteRepository(private val core: SetonCoreClient) {
 
     suspend fun searchNotes(query: String, tags: List<String> = emptyList()): List<NoteSearchResult> =
         core.searchNotes(query, tags)
+
+    suspend fun countNotesByDay(from: LocalDate, to: LocalDate): Map<LocalDate, Int> =
+        core.countNotesByDay(from, to)
+
+    suspend fun listNotesOnDay(date: LocalDate): DayNotes = core.listNotesOnDay(date)
 
     suspend fun tagVocabulary(): TagVocabulary = core.tagVocabulary()
 

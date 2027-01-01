@@ -1,6 +1,7 @@
 package com.seton.app.core
 
 import java.time.Instant
+import java.time.LocalDate
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
@@ -10,7 +11,7 @@ import uniffi.seton_mobile.CaptureContext as FfiCaptureContext
 import uniffi.seton_mobile.CaptureContextInput as FfiCaptureContextInput
 import uniffi.seton_mobile.CaptureContextKind as FfiCaptureContextKind
 import uniffi.seton_mobile.DayCount
-import uniffi.seton_mobile.DayNotes
+import uniffi.seton_mobile.DayNotes as FfiDayNotes
 import uniffi.seton_mobile.EditableTextContext
 import uniffi.seton_mobile.HighlightedText as FfiHighlightedText
 import uniffi.seton_mobile.KnownTextContext
@@ -88,6 +89,22 @@ class UniFfiCoreBridgeTest {
 
         bridge.deleteNote("note-1")
         assertEquals(listOf("note-1"), fake.deletedIds)
+    }
+
+    @Test
+    fun mapsDayCountsAndDayNotes() = runTest {
+        val bridge = UniFfiCoreBridge(FakeMobileCore())
+        bridge.saveNote(SaveNoteInput("note-1", "body", listOf(ContextContent.Image("a.png"))))
+        val first = LocalDate.of(2024, 2, 1)
+        val last = LocalDate.of(2024, 2, 29)
+        assertEquals(mapOf(first to 2, last to 1), bridge.countNotesByDay(first, last))
+
+        val day = bridge.listNotesOnDay(last)
+        assertEquals(last, day.date)
+        assertEquals(201, day.total)
+        assertEquals("note-1", day.notes.single().id)
+        assertEquals(Instant.parse("2026-01-02T03:04:05Z"), day.notes.single().createdAt)
+        assertEquals(setOf(ContextKind.Image), day.notes.single().contextKinds)
     }
 
     @Test
@@ -416,7 +433,10 @@ class UniFfiCoreBridgeTest {
             )
         }
         override suspend fun deleteTextContext(id: String) = error("unused")
-        override suspend fun filterNotesByDay(date: String): DayNotes = error("unused")
+        override suspend fun filterNotesByDay(date: String): FfiDayNotes {
+            checkError()
+            return FfiDayNotes(date, listRecentNotes(200u), 201u)
+        }
         override suspend fun filterNotesByTextContexts(labels: List<String>): List<FfiRecentNote> =
             listRecentNotes(10u)
         override suspend fun getNoteForSync(noteId: String): SyncNote? = error("unused")
@@ -426,7 +446,10 @@ class UniFfiCoreBridgeTest {
             return ReviewNotes(notes, notes.size.toUInt())
         }
         override suspend fun listUnreviewedNotes(): ReviewNotes = error("unused")
-        override suspend fun noteCountsByDay(from: String, to: String): List<DayCount> = error("unused")
+        override suspend fun noteCountsByDay(from: String, to: String): List<DayCount> {
+            checkError()
+            return listOf(DayCount(from, 2u), DayCount(to, 1u))
+        }
         override suspend fun renameOrMergeTextContext(id: String, label: String): Boolean = error("unused")
         override suspend fun renameTextContext(id: String, label: String) = error("unused")
         override suspend fun searchNotes(query: String): List<NoteSearchResult> {

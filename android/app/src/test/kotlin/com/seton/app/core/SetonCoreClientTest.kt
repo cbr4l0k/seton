@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -36,6 +37,10 @@ class SetonCoreClientTest {
         override suspend fun deleteNote(noteId: String) = record("delete")
         override suspend fun searchNotes(query: String, tags: List<String>) =
             emptyList<NoteSearchResult>().also { record("search") }
+        override suspend fun countNotesByDay(from: LocalDate, to: LocalDate) =
+            emptyMap<LocalDate, Int>().also { record("countByDay") }
+        override suspend fun listNotesOnDay(date: LocalDate) =
+            DayNotes(date, emptyList(), 0).also { record("listOnDay") }
         override suspend fun tagVocabulary() = TagVocabulary().also { record("vocabulary") }
         override suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary) =
             emptyList<String>().also { record("rank") }
@@ -60,6 +65,8 @@ class SetonCoreClientTest {
         client.saveNote(SaveNoteInput(body = "body"))
         client.deleteNote("id")
         client.searchNotes("body")
+        client.countNotesByDay(LocalDate.EPOCH, LocalDate.EPOCH)
+        client.listNotesOnDay(LocalDate.EPOCH)
         client.tagVocabulary()
         client.rankTags("", emptyList(), TagVocabulary())
         client.inlineTags("body")
@@ -67,7 +74,7 @@ class SetonCoreClientTest {
         assertEquals(
             listOf(
                 "filesDir", "open", "list", "listUnreviewed", "review", "get", "save", "delete",
-                "search", "vocabulary", "rank", "inline", "shutdown",
+                "search", "countByDay", "listOnDay", "vocabulary", "rank", "inline", "shutdown",
             ),
             calls,
         )

@@ -28,6 +28,7 @@ import androidx.navigation.navArgument
 import com.seton.app.AppContainer
 import com.seton.app.R
 import com.seton.app.SetonApplication
+import com.seton.app.ui.calendar.CalendarScreen
 import com.seton.app.ui.editor.EditorScreen
 import com.seton.app.ui.feed.FeedScreen
 import com.seton.app.ui.search.SearchScreen
@@ -43,6 +44,7 @@ internal enum class TopLevel(
 ) {
     Notes("notes", R.string.notes_title, R.drawable.ic_notes),
     Search("search", R.string.search_title, R.drawable.ic_search),
+    Calendar("calendar", R.string.calendar_title, R.drawable.ic_calendar),
 }
 
 private const val EDITOR = "editor"
@@ -88,6 +90,7 @@ fun SetonApp() {
                 )
             }
             composable(TopLevel.Search.route) { SearchScreen(onOpenNote = openNote) }
+            composable(TopLevel.Calendar.route) { CalendarScreen(onOpenNote = openNote) }
             composable(
                 EDITOR_ROUTE,
                 arguments = listOf(navArgument(NOTE_ID) {
