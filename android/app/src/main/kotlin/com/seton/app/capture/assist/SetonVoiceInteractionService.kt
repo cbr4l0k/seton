@@ -95,7 +95,9 @@ open class SetonVoiceInteractionSession internal constructor(
         var askedToRead by remember { mutableStateOf(false) }
         val canRead = !askedToRead && screenshot != null && capture?.needsScreenshotOcrFallback == false
         QuickCaptureSheet(
-            remember(capture, screenshot, appLabel) { assistDraft(capture, screenshot, appLabel) },
+            remember(capture, screenshot, appLabel, askedToRead) {
+                assistDraft(capture, screenshot, appLabel, askedToRead)
+            },
             onSaved = { onSaved(id) },
             onDismiss = { onCancel(id) },
             onReadScreen = if (canRead) {

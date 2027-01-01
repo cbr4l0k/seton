@@ -42,7 +42,11 @@ data class SharedCapturePayload(
 
 /** State exposed by [ShareCaptureActivity] for Quick-Capture UI (#73). */
 sealed interface ShareCaptureState {
-    data object ReadingImages : ShareCaptureState
+    /**
+     * [images] is empty until every shared image has been copied and decoded.
+     * After that only their text is missing.
+     */
+    data class ReadingImages(val images: List<SharedImage> = emptyList()) : ShareCaptureState
     data class ImagesReady(val payload: SharedCapturePayload) : ShareCaptureState
     data class TextReady(val payload: SharedCapturePayload) : ShareCaptureState
     data object Unsupported : ShareCaptureState

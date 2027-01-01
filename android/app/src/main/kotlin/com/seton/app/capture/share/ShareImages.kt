@@ -2,6 +2,7 @@ package com.seton.app.capture.share
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
 import androidx.core.content.IntentCompat
@@ -48,9 +49,11 @@ internal suspend fun readImages(
     referrer: String?,
     engine: OnDeviceOcrEngine,
     temporaryFiles: MutableList<File>,
+    /** Called with the images, still without text, before the slow recognition starts. */
+    onImported: suspend (List<SharedImage>) -> Unit = {},
 ): SharedCapturePayload {
     val quoteCard = referrer == "com.gitlab.mudlej.MjPdfReader"
-    val images = uris.map { uri ->
+    val files = uris.map { uri ->
         currentCoroutineContext().ensureActive()
         val file = File.createTempFile("shared-", ".img", context.cacheDir)
         temporaryFiles.add(file)
@@ -71,12 +74,13 @@ internal suspend fun readImages(
                 }
             }
         }
-        val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            val edge = maxOf(info.size.width, info.size.height)
-            require(edge in 1..65535)
-            decoder.setTargetSampleSize((edge + MAX_EDGE - 1) / MAX_EDGE)
-        }
+        // A broken image must fail here, before the user can save anything.
+        decode(file).recycle()
+        file
+    }
+    onImported(files.map { SharedImage(it, text = null, keepByDefault = !quoteCard) })
+    val images = files.map { file ->
+        val bitmap = decode(file)
         val text = try {
             currentCoroutineContext().ensureActive()
             engine.recognize(bitmap).takeIf { it.isSuccess }?.text?.trim()?.ifEmpty { null }
@@ -101,3 +105,11 @@ internal suspend fun readImages(
         images = images,
     )
 }
+
+private fun decode(file: File): Bitmap =
+    ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+        decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        val edge = maxOf(info.size.width, info.size.height)
+        require(edge in 1..65535)
+        decoder.setTargetSampleSize((edge + MAX_EDGE - 1) / MAX_EDGE)
+    }
