@@ -384,10 +384,23 @@ impl NoteRepository {
                     .await?;
                 continue;
             }
+            let image = persisted.managed_path.as_deref().map(Path::new);
+            let byte_len = image
+                .map(std::fs::metadata)
+                .transpose()?
+                .map(|m| m.len() as i64);
+            let mime_type = image.map(|path| match path.extension().and_then(OsStr::to_str) {
+                Some("jpg" | "jpeg") => "image/jpeg",
+                Some("png") => "image/png",
+                Some("gif") => "image/gif",
+                Some("webp") => "image/webp",
+                Some("bmp") => "image/bmp",
+                _ => "application/octet-stream",
+            });
             sqlx::query(
                 "INSERT INTO capture_contexts (
-                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, image_sha256, quote, source_label, source_uri, media_artist, media_position_ms, created_at, updated_at, sort_order
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, image_sha256, quote, source_label, source_uri, media_artist, media_position_ms, created_at, updated_at, sort_order, image_byte_len, image_mime_type
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&persisted.id)
             .bind(&persisted.note_id)
@@ -410,6 +423,8 @@ impl NoteRepository {
             .bind(&persisted.created_at)
             .bind(&persisted.updated_at)
             .bind(position)
+            .bind(byte_len)
+            .bind(mime_type)
             .execute(&mut *tx)
             .await?;
         }
@@ -703,7 +718,16 @@ impl NoteRepository {
     /// Apply a conflict-resolved note row. Contexts sync separately. A deletion
     /// is terminal for this ID, even if a stale live row arrives afterwards.
     pub async fn apply_remote_note(&self, note: &SyncNote) -> CoreResult<()> {
-        let mut tx = self.begin_immediate().await?;
+        self.apply_remote_note_with_hlc(note, None).await
+    }
+
+    /// Pass the mailbox operation timestamp when ingesting a stamped change.
+    pub async fn apply_remote_note_with_hlc(
+        &self,
+        note: &SyncNote,
+        hlc: Option<&str>,
+    ) -> CoreResult<()> {
+        let mut tx = self.begin_remote(hlc).await?;
         let result = sqlx::query(
             "INSERT INTO notes
                 (id, body, content_hash, analysis_status, reviewed_at, created_at, updated_at, deleted_at)
@@ -726,7 +750,7 @@ impl NoteRepository {
         if result.rows_affected() != 0 && note.deleted_at.is_none() {
             upsert_note_search_index(&mut tx, &note.id, &note.body).await?;
         }
-        tx.commit().await?;
+        super::sync::commit_remote(tx).await?;
         Ok(())
     }
 
@@ -1646,6 +1670,15 @@ impl NoteRepository {
         &self,
         incoming: &SyncTag,
     ) -> CoreResult<TagReconcileOutcome> {
+        self.apply_remote_tag_upsert_with_hlc(incoming, None).await
+    }
+
+    /// Pass the mailbox operation timestamp when ingesting a stamped change.
+    pub async fn apply_remote_tag_upsert_with_hlc(
+        &self,
+        incoming: &SyncTag,
+        hlc: Option<&str>,
+    ) -> CoreResult<TagReconcileOutcome> {
         let label = incoming.label.trim();
         if label.is_empty() {
             return Err(CoreError::Invalid(
@@ -1662,7 +1695,7 @@ impl NoteRepository {
             updated_by_device_id: incoming.updated_by_device_id.clone(),
         };
 
-        let mut tx = self.begin_immediate().await?;
+        let mut tx = self.begin_remote(hlc).await?;
 
         // 1. Check tombstone: delete wins on equal or newer (timestamp, device_id).
         let tombstone: Option<(String, String)> = sqlx::query_as(
@@ -1680,7 +1713,7 @@ impl NoteRepository {
                 (&deleted_at, &deleted_by_device_id),
             );
             if cmp != std::cmp::Ordering::Greater {
-                tx.commit().await?;
+                super::sync::commit_remote(tx).await?;
                 return Ok(TagReconcileOutcome::Ignored);
             }
             sqlx::query(
@@ -1725,7 +1758,7 @@ impl NoteRepository {
                         .execute(&mut *tx)
                         .await?;
                 }
-                tx.commit().await?;
+                super::sync::commit_remote(tx).await?;
                 return Ok(TagReconcileOutcome::Ignored);
             }
 
@@ -1750,7 +1783,7 @@ impl NoteRepository {
 
             if let Some(other) = colliding {
                 let outcome = merge_two_live_tags(&mut tx, &updated_current, &other).await?;
-                tx.commit().await?;
+                super::sync::commit_remote(tx).await?;
                 return Ok(outcome);
             }
 
@@ -1769,7 +1802,7 @@ impl NoteRepository {
             .await?;
 
             rebuild_search_for_tag(&mut tx, &updated_current.id).await?;
-            tx.commit().await?;
+            super::sync::commit_remote(tx).await?;
             return Ok(TagReconcileOutcome::Applied {
                 canonical_id: updated_current.id,
                 label: updated_current.label,
@@ -1818,13 +1851,13 @@ impl NoteRepository {
                         .await?;
                         rebuild_search_for_tag(&mut tx, &canonical.id).await?;
                         let label = win_label.to_string();
-                        tx.commit().await?;
+                        super::sync::commit_remote(tx).await?;
                         return Ok(TagReconcileOutcome::Applied {
                             canonical_id: canonical.id,
                             label,
                         });
                     }
-                    tx.commit().await?;
+                    super::sync::commit_remote(tx).await?;
                     return Ok(TagReconcileOutcome::Ignored);
                 } else {
                     // The aliased tag was independently renamed to a different label.
@@ -1847,7 +1880,7 @@ impl NoteRepository {
 
         if let Some(existing) = existing_by_label {
             let outcome = merge_incoming_into_existing(&mut tx, &incoming, &existing).await?;
-            tx.commit().await?;
+            super::sync::commit_remote(tx).await?;
             return Ok(outcome);
         }
 
@@ -1866,7 +1899,7 @@ impl NoteRepository {
         .execute(&mut *tx)
         .await?;
 
-        tx.commit().await?;
+        super::sync::commit_remote(tx).await?;
         Ok(TagReconcileOutcome::Applied {
             canonical_id: incoming.id,
             label: incoming.label,
@@ -1883,7 +1916,16 @@ impl NoteRepository {
         &self,
         delete: &SyncTagDelete,
     ) -> CoreResult<TagReconcileOutcome> {
-        let mut tx = self.begin_immediate().await?;
+        self.apply_remote_tag_delete_with_hlc(delete, None).await
+    }
+
+    /// Pass the mailbox operation timestamp when ingesting a stamped change.
+    pub async fn apply_remote_tag_delete_with_hlc(
+        &self,
+        delete: &SyncTagDelete,
+        hlc: Option<&str>,
+    ) -> CoreResult<TagReconcileOutcome> {
+        let mut tx = self.begin_remote(hlc).await?;
 
         let current: Option<SyncTag> = sqlx::query_as(
             "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
@@ -1899,7 +1941,7 @@ impl NoteRepository {
                 (&current.updated_at, &current.updated_by_device_id),
             );
             if cmp == std::cmp::Ordering::Less {
-                tx.commit().await?;
+                super::sync::commit_remote(tx).await?;
                 return Ok(TagReconcileOutcome::Ignored);
             }
 
@@ -1938,7 +1980,7 @@ impl NoteRepository {
                 upsert_note_search_index(&mut tx, &note_id, &body).await?;
             }
 
-            tx.commit().await?;
+            super::sync::commit_remote(tx).await?;
             return Ok(TagReconcileOutcome::Deleted {
                 id: delete.id.clone(),
             });
@@ -1958,7 +2000,7 @@ impl NoteRepository {
             && cmp_tag_revision((&delete.deleted_at, &delete.device_id), (&tomb_at, &tomb_dev))
                 != std::cmp::Ordering::Greater
         {
-            tx.commit().await?;
+            super::sync::commit_remote(tx).await?;
             return Ok(TagReconcileOutcome::Ignored);
         }
 
@@ -1978,7 +2020,7 @@ impl NoteRepository {
         .execute(&mut *tx)
         .await?;
 
-        tx.commit().await?;
+        super::sync::commit_remote(tx).await?;
         Ok(TagReconcileOutcome::Deleted {
             id: delete.id.clone(),
         })
@@ -6215,6 +6257,212 @@ mod tests {
         assert_eq!(second.migrated, 0);
         assert_eq!(second.deduplicated, 0);
         assert_eq!(second.skipped_missing, 1);
+    }
+
+    async fn outbox(repo: &NoteRepository) -> Vec<(String, String, String)> {
+        sqlx::query_as("SELECT kind, hlc, data FROM sync_outbox ORDER BY id")
+            .fetch_all(repo.pool())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn sync_clock_survives_skew_remote_ingest_and_reopen() {
+        let repo = test_repo().await;
+        seed_note_at(&repo, "n", "body", "2026-01-01", &[]).await;
+        let note = repo.get_note_for_sync("n").await.unwrap().unwrap();
+        let (wall, _, device) = repo.sync_clock().await.unwrap();
+        assert!(wall > 0);
+        let peer = test_repo().await.sync_clock().await.unwrap().2;
+        assert_ne!(peer, device);
+        repo.set_sync_enabled(true).await.unwrap();
+        let before = repo.sync_clock().await.unwrap();
+        assert!(
+            repo.apply_remote_note_with_hlc(&note, Some("invalid"))
+                .await
+                .is_err()
+        );
+        assert_eq!(repo.sync_clock().await.unwrap(), before);
+        for (incoming, expected) in [(12, 13), (13, 14), (3, 15), (9998, 9999)] {
+            let stamp = format!("8000000000000:{incoming:04}:{peer}");
+            repo.apply_remote_note_with_hlc(&note, Some(&stamp))
+                .await
+                .unwrap();
+            assert_eq!(
+                repo.sync_clock().await.unwrap(),
+                (8000000000000, expected, device.clone())
+            );
+        }
+        assert!(outbox(&repo).await.is_empty());
+        repo.pool().close().await;
+        let reopened =
+            NoteRepository::new(connect(repo.paths()).await.unwrap(), repo.paths().clone());
+        reopened.set_note_reviewed("n", true).await.unwrap();
+        reopened.set_note_reviewed("n", false).await.unwrap();
+        let ops = outbox(&reopened).await;
+        assert_eq!(ops[0].1, format!("8000000000001:0000:{device}"));
+        assert_eq!(ops[1].1, format!("8000000000001:0001:{device}"));
+        reopened.set_sync_enabled(false).await.unwrap();
+        reopened.delete_note("n").await.unwrap();
+        assert_eq!(ops, outbox(&reopened).await);
+        assert_eq!(reopened.sync_clock().await.unwrap().1, 2);
+    }
+
+    #[tokio::test]
+    async fn remote_tombstones_do_not_echo_or_suppress_later_local_writes() {
+        let repo = test_repo().await;
+        repo.set_sync_enabled(true).await.unwrap();
+        let delete = super::SyncTagDelete {
+            id: "absent".into(),
+            deleted_at: "2026-01-01T00:00:00Z".into(),
+            device_id: uuid::Uuid::new_v4().to_string(),
+        };
+        let stamp = format!("8000000000000:0000:{}", delete.device_id);
+        for counter in [1, 2] {
+            repo.apply_remote_tag_delete_with_hlc(&delete, Some(&stamp))
+                .await
+                .unwrap();
+            assert_eq!(repo.sync_clock().await.unwrap().1, counter);
+        }
+        assert!(outbox(&repo).await.is_empty());
+        seed_note_at(&repo, "n", "local", "2026-01-01", &[]).await;
+        assert_eq!(outbox(&repo).await[0].0, "note_upsert");
+    }
+
+    #[tokio::test]
+    async fn sync_rollback_restores_both_clock_and_outbox() {
+        let repo = test_repo().await;
+        repo.set_sync_enabled(true).await.unwrap();
+        let before = repo.sync_clock().await.unwrap();
+        let mut tx = repo.pool().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO text_contexts(id,label,normalized_label,created_at,updated_at)
+                     VALUES ('t','x','x','now','now')",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM sync_outbox")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(count, 1);
+        tx.rollback().await.unwrap();
+        assert_eq!(before, repo.sync_clock().await.unwrap());
+        assert!(outbox(&repo).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sync_tracks_saved_mutations_only_when_enabled() {
+        for enabled in [false, true] {
+            let repo = test_repo().await;
+            if enabled {
+                repo.set_sync_enabled(true).await.unwrap();
+            }
+            let (_dir, source_path) = fixture_png_path();
+            let saved = repo
+                .save_note(SaveNoteInput {
+                    note_id: Some("n".into()),
+                    body: "original".into(),
+                    known_tags: None,
+                    capture_contexts: vec![
+                        CaptureContextInput::Text { text: "tag".into() },
+                        CaptureContextInput::Url {
+                            url: "https://example.org".into(),
+                            display_label: None,
+                            quote: None,
+                        },
+                        CaptureContextInput::Source(SourceCapture {
+                            quote: Some("passage".into()),
+                            uri: Some(format!("file://{source_path}")),
+                            ..Default::default()
+                        }),
+                        CaptureContextInput::ImageFile {
+                            source_path: source_path.clone(),
+                        },
+                    ],
+                })
+                .await
+                .unwrap();
+            let tag = saved
+                .capture_contexts
+                .iter()
+                .find_map(|c| c.text_context_id.as_deref())
+                .unwrap();
+            let before = repo.sync_clock().await.unwrap();
+            repo.refresh_all_url_titles().await.unwrap();
+            repo.process_next_url_title_job().await.unwrap();
+            sqlx::query("DELETE FROM note_search")
+                .execute(repo.pool())
+                .await
+                .unwrap();
+            assert_eq!(before, repo.sync_clock().await.unwrap());
+            repo.rename_text_context(tag, "renamed").await.unwrap();
+            repo.delete_text_context(tag).await.unwrap();
+            repo.set_note_reviewed("n", true).await.unwrap();
+            seed_note_at(&repo, "n", "edited", "2026-01-01", &[]).await;
+            seed_note_at(&repo, "b", "other", "2026-01-01", &[]).await;
+            sqlx::query(
+                "INSERT INTO note_links(id,synthesis_note_id,source_b_id,relation,created_at)
+                         VALUES ('l','n','b','connection','now')",
+            )
+            .execute(repo.pool())
+            .await
+            .unwrap();
+            let state = crate::logic::memory::next_memory_state("n", None, 0.8, Utc::now());
+            repo.upsert_note_memory(&state).await.unwrap();
+            repo.upsert_note_memory(&crate::logic::memory::next_memory_state(
+                "n",
+                Some(&state),
+                0.5,
+                Utc::now(),
+            ))
+            .await
+            .unwrap();
+            repo.delete_note("n").await.unwrap();
+            let ops = outbox(&repo).await;
+            if !enabled {
+                assert!(ops.is_empty());
+                continue;
+            }
+            assert!(ops.windows(2).all(|pair| pair[0].1 < pair[1].1));
+            for (kind, count) in [
+                ("tag_upsert", 1),
+                ("tag_rename", 1),
+                ("tag_delete", 1),
+                ("context_upsert", 4),
+                ("context_delete", 4),
+                ("note_upsert", 4),
+                ("note_delete", 1),
+                ("note_link_upsert", 1),
+                ("note_link_delete", 1),
+                ("note_memory_review", 2),
+            ] {
+                assert_eq!(
+                    ops.iter().filter(|op| op.0 == kind).count(),
+                    count,
+                    "{kind}"
+                );
+            }
+            let data = ops.iter().map(|op| op.2.as_str()).collect::<String>();
+            assert!(
+                data.contains("image/png")
+                    && data.contains(&format!(
+                        "\"byte_len\":{}",
+                        std::fs::metadata(&source_path).unwrap().len()
+                    ))
+            );
+            assert!(data.contains("passage") && data.contains("edited"));
+            assert!(data.contains(&super::sha256_file_hex(Path::new(&source_path)).unwrap()));
+            for private in [
+                "source_path",
+                "managed_path",
+                "url_title_status",
+                &source_path,
+            ] {
+                assert!(!data.contains(private));
+            }
+        }
     }
 
     async fn test_repo() -> TestRepo {
