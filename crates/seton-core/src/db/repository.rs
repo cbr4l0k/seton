@@ -2627,7 +2627,7 @@ fn normalized_text_label(value: Option<&str>) -> Option<(String, String)> {
     Some((trimmed.to_string(), trimmed.to_lowercase()))
 }
 
-async fn upsert_note_search_index(
+pub(super) async fn upsert_note_search_index(
     connection: &mut sqlx::SqliteConnection,
     note_id: &str,
     body: &str,
