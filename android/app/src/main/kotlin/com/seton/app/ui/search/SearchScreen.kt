@@ -54,6 +54,7 @@ import com.seton.app.ui.feed.CardShape
 import com.seton.app.ui.feed.NoteDetails
 import com.seton.app.ui.feed.TagRow
 import com.seton.app.ui.feed.currentTime
+import com.seton.app.ui.feed.relativeTime
 import java.time.Instant
 
 @Composable
@@ -223,7 +224,7 @@ internal fun ResultCard(result: NoteSearchResult, now: Instant, onOpen: () -> Un
             // A matching tag must not end up among the ones only counted.
             TagRow(result.tags.sortedBy { it.highlights.isEmpty() }.map { it.annotated(mark) })
             Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                NoteDetails(result.reviewed, result.updatedAt, result.contextKinds, now)
+                NoteDetails(result.reviewed, relativeTime(result.updatedAt, now), result.contextKinds)
             }
         }
     }

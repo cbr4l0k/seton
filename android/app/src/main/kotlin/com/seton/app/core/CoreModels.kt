@@ -1,6 +1,7 @@
 package com.seton.app.core
 
 import java.time.Instant
+import java.time.LocalDate
 
 /** What a capture context holds. Mirrors `CaptureContextInput` in seton-core. */
 sealed interface ContextContent {
@@ -47,6 +48,7 @@ enum class ContextKind { Link, Quote, Image, Media }
 data class RecentNote(
     val id: String,
     val preview: String,
+    val createdAt: Instant,
     val updatedAt: Instant,
     val tags: List<String>,
     val reviewed: Boolean = false,
@@ -55,6 +57,9 @@ data class RecentNote(
 
 /** [total] counts every unreviewed note, not only the ones in [notes]. */
 data class UnreviewedNotes(val notes: List<RecentNote>, val total: Int)
+
+/** The notes created on [date], newest first. [total] counts them all, not only the ones in [notes]. */
+data class DayNotes(val date: LocalDate, val notes: List<RecentNote>, val total: Int)
 
 /** [highlights] are UTF-16 offsets into [text]. */
 data class HighlightedText(val text: String, val highlights: List<IntRange> = emptyList())

@@ -1,6 +1,7 @@
 package com.seton.app.core
 
 import java.io.File
+import java.time.LocalDate
 
 /**
  * The seam between the app and seton-core. #62 adds an implementation that
@@ -36,6 +37,15 @@ interface SetonCoreBridge {
      * that have all of [tags]. A blank [query] finds every note with those tags.
      */
     suspend fun searchNotes(query: String, tags: List<String>): List<NoteSearchResult>
+
+    /**
+     * How many notes were created on each day from [from] to [to], both included.
+     * Days are in the phone's time zone. Days without notes are left out.
+     */
+    suspend fun countNotesByDay(from: LocalDate, to: LocalDate): Map<LocalDate, Int>
+
+    /** The notes [countNotesByDay] counts for [date]. */
+    suspend fun listNotesOnDay(date: LocalDate): DayNotes
 
     suspend fun tagVocabulary(): TagVocabulary
 

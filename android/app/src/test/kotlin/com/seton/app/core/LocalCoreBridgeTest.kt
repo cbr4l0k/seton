@@ -3,6 +3,9 @@ package com.seton.app.core
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.util.TimeZone
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -61,6 +64,55 @@ class LocalCoreBridgeTest {
 
         assertEquals(listOf(gone.id), query("SELECT id FROM notes WHERE deleted_at IS NOT NULL"))
         assertEquals(gone.contexts.map { it.id }, query("SELECT entity_id FROM sync_tombstones"))
+    }
+
+    @Test
+    fun notesBelongToTheLocalDayTheyWereCreatedOn() = runTest {
+        val bridge = open()
+        suspend fun add(createdAt: String): String = bridge.saveNote(SaveNoteInput(body = createdAt)).id.also { id ->
+            SQLiteDatabase.openDatabase(
+                File(filesDir.root, LocalCoreBridge.FILE_NAME).path, null, SQLiteDatabase.OPEN_READWRITE,
+            ).use {
+                it.execSQL(
+                    "UPDATE notes SET created_at = ? WHERE id = ?",
+                    arrayOf<Any>(Instant.parse(createdAt).toEpochMilli(), id),
+                )
+            }
+        }
+        val leapDay = LocalDate.of(2024, 2, 29)
+        val changed = LocalDate.of(2024, 3, 10)
+        val original = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("America/New_York"))
+            add("2024-02-29T04:59:59.999Z") // Still the 28th in New York.
+            val early = add("2024-02-29T05:00:00Z")
+            val late = add("2024-03-01T04:59:59.999Z")
+            val march = add("2024-03-01T05:00:00Z")
+            // The clocks go forward, so this day is 23 hours long.
+            val first = add("2024-03-10T05:00:00Z")
+            val last = add("2024-03-11T03:59:59.999Z")
+            add("2024-03-11T04:00:00Z")
+            bridge.deleteNote(add("2024-02-29T12:00:00Z"))
+
+            assertEquals(
+                mapOf(leapDay.minusDays(1) to 1, leapDay to 2),
+                bridge.countNotesByDay(leapDay.withDayOfMonth(1), leapDay),
+            )
+            val day = bridge.listNotesOnDay(leapDay)
+            assertEquals(listOf(late, early), day.notes.map { it.id })
+            assertEquals(2, day.total)
+            assertEquals(Instant.parse("2024-02-29T05:00:00Z"), day.notes.last().createdAt)
+            assertEquals(listOf(last, first), bridge.listNotesOnDay(changed).notes.map { it.id })
+
+            // The same notes fall on other days elsewhere.
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            assertEquals(2, bridge.listNotesOnDay(leapDay).total)
+            assertEquals(listOf(march, late), bridge.listNotesOnDay(LocalDate.of(2024, 3, 1)).notes.map { it.id })
+            assertEquals(emptyList<Any>(), bridge.listNotesOnDay(LocalDate.of(2023, 2, 28)).notes)
+        } finally {
+            TimeZone.setDefault(original)
+            bridge.shutdown()
+        }
     }
 
     @Test

@@ -2,6 +2,7 @@ package com.seton.app.core
 
 import java.io.File
 import java.time.Instant
+import java.time.LocalDate
 import java.time.OffsetDateTime
 import java.time.format.DateTimeParseException
 import java.util.concurrent.ConcurrentHashMap
@@ -84,6 +85,17 @@ class UniFfiCoreBridge internal constructor(
             .map { toSearchResult(it, words, onlyWords = cut) }
     }
 
+    // The core works out which local day each note belongs to.
+    override suspend fun countNotesByDay(from: LocalDate, to: LocalDate): Map<LocalDate, Int> = guarded {
+        mobile.noteCountsByDay(from.toString(), to.toString())
+            .associate { LocalDate.parse(it.date) to it.count.toInt() }
+    }
+
+    override suspend fun listNotesOnDay(date: LocalDate): DayNotes = guarded {
+        val day = mobile.filterNotesByDay(date.toString())
+        DayNotes(LocalDate.parse(day.date), day.notes.map { toRecentNote(it) }, day.total.toInt())
+    }
+
     override suspend fun tagVocabulary(): TagVocabulary = guarded {
         val workspace = mobile.bootstrapWorkspace()
         TagVocabulary(
@@ -131,6 +143,7 @@ class UniFfiCoreBridge internal constructor(
     private suspend fun toRecentNote(note: FfiRecentNote) = RecentNote(
         id = note.id,
         preview = note.preview,
+        createdAt = parseTimestamp(note.createdAt),
         updatedAt = parseTimestamp(note.updatedAt),
         tags = note.textContextLabels,
         reviewed = note.reviewed,

@@ -1,6 +1,7 @@
 package com.seton.app.core
 
 import java.io.File
+import java.time.LocalDate
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +38,11 @@ class SetonCoreClient(
 
     suspend fun searchNotes(query: String, tags: List<String> = emptyList()): List<NoteSearchResult> =
         call { searchNotes(query, tags) }
+
+    suspend fun countNotesByDay(from: LocalDate, to: LocalDate): Map<LocalDate, Int> =
+        call { countNotesByDay(from, to) }
+
+    suspend fun listNotesOnDay(date: LocalDate): DayNotes = call { listNotesOnDay(date) }
 
     suspend fun tagVocabulary(): TagVocabulary = call { tagVocabulary() }
 
