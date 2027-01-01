@@ -3,6 +3,8 @@
 
 pub mod conformance;
 pub mod memory;
+#[cfg(feature = "sync-net")]
+pub mod webdav;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -10,6 +12,11 @@ use std::sync::Arc;
 
 pub use memory::{
     FaultController, InMemoryTransport, ListAnomaly, TransportOp, TransportStats,
+};
+#[cfg(feature = "sync-net")]
+pub use webdav::{
+    TlsTrustConfig, WebDavConfig, WebDavCredentials, WebDavTransport, format_spki_pin_b64u,
+    parse_spki_pin_b64u, spki_sha256_from_der,
 };
 
 pub const FORMAT_PATH: &str = "format.json";
