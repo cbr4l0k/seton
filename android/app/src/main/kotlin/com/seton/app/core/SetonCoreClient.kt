@@ -35,6 +35,13 @@ class SetonCoreClient(
 
     suspend fun deleteNote(noteId: String) = call { deleteNote(noteId) }
 
+    suspend fun tagVocabulary(): TagVocabulary = call { tagVocabulary() }
+
+    suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String> =
+        call { rankTags(query, selected, vocabulary) }
+
+    suspend fun inlineTags(body: String): List<String> = call { inlineTags(body) }
+
     /** Does nothing until this device is paired. */
     suspend fun resumeSync() = call {
         if (syncState() == SyncState.Stopped) startSync()

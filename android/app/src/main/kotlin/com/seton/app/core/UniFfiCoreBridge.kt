@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 import uniffi.seton_mobile.CaptureContext as FfiCaptureContext
 import uniffi.seton_mobile.CaptureContextInput as FfiCaptureContextInput
 import uniffi.seton_mobile.CaptureContextKind as FfiCaptureContextKind
+import uniffi.seton_mobile.KnownTextContext
 import uniffi.seton_mobile.MobileCore
 import uniffi.seton_mobile.MobileCoreInterface
 import uniffi.seton_mobile.MobileException
@@ -15,6 +16,9 @@ import uniffi.seton_mobile.NoteDetail as FfiNoteDetail
 import uniffi.seton_mobile.RecentNote as FfiRecentNote
 import uniffi.seton_mobile.SaveNoteInput as FfiSaveNoteInput
 import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
+import uniffi.seton_mobile.TextContextRelationship
+import uniffi.seton_mobile.extractInlineTags
+import uniffi.seton_mobile.rankTextContextSuggestions
 
 /**
  * Production [SetonCoreBridge] backed by `crates/seton-mobile` UniFFI bindings.
@@ -59,6 +63,27 @@ class UniFfiCoreBridge internal constructor(
     override suspend fun deleteNote(noteId: String) = guarded {
         mobile.deleteNote(noteId)
     }
+
+    override suspend fun tagVocabulary(): TagVocabulary = guarded {
+        val workspace = mobile.bootstrapWorkspace()
+        TagVocabulary(
+            tags = workspace.knownTextContexts.map { KnownTag(it.label, it.useCount) },
+            pairs = workspace.textContextRelationships.map { TagPair(it.left, it.right, it.useCount) },
+        )
+    }
+
+    override suspend fun rankTags(
+        query: String,
+        selected: List<String>,
+        vocabulary: TagVocabulary,
+    ): List<String> = rankTextContextSuggestions(
+        query = query,
+        selectedLabels = selected,
+        knownTextContexts = vocabulary.tags.map { KnownTextContext(it.label, it.label.lowercase(), it.useCount) },
+        textContextRelationships = vocabulary.pairs.map { TextContextRelationship(it.left, it.right, it.useCount) },
+    ).map { it.label }
+
+    override suspend fun inlineTags(body: String): List<String> = extractInlineTags(body)
 
     override suspend fun syncState(): SyncState = guarded {
         when (mobile.syncStatus()) {

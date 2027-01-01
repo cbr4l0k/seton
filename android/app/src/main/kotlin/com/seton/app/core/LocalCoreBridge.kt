@@ -91,6 +91,28 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
         }
     }
 
+    override suspend fun tagVocabulary(): TagVocabulary = guarded {
+        val byNote = db.rawQuery(
+            "SELECT note_id, value FROM capture_contexts JOIN notes ON notes.id = note_id " +
+                "WHERE kind = 'text' AND deleted_at IS NULL ORDER BY capture_contexts.created_at",
+            null,
+        ).mapRows { getString(0) to getString(1) }
+        val labels = byNote.map { it.second }.associateBy { it.lowercase() }
+        val sets = byNote.groupBy({ it.first }, { it.second.lowercase() }).values.map { it.toSortedSet().toList() }
+        val pairs = sets.flatMap { set -> set.flatMapIndexed { i, left -> set.drop(i + 1).map { left to it } } }
+        TagVocabulary(
+            tags = sets.flatten().groupingBy { it }.eachCount()
+                .map { (key, count) -> KnownTag(labels.getValue(key), count.toLong()) },
+            pairs = pairs.groupingBy { it }.eachCount()
+                .map { (pair, count) -> TagPair(pair.first, pair.second, count.toLong()) },
+        )
+    }
+
+    override suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary) =
+        LocalTags.rank(query, selected, vocabulary)
+
+    override suspend fun inlineTags(body: String) = LocalTags.extract(body)
+
     override suspend fun syncState() = SyncState.Unpaired
 
     override suspend fun startSync() = throw SetonCoreException.Invalid("not paired")

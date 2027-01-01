@@ -22,7 +22,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(application = Application::class, sdk = [29, 36])
+@Config(sdk = [29, 36])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ShareImagesTest {
     private val app = ApplicationProvider.getApplicationContext<Application>()

@@ -10,6 +10,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![What was captured, text being read from an image, and that text being corrected, in both themes](docs/quick-capture-chips.png)
 
+![The most used tags, tags matching what is being typed, and related tags next to an attached one, in both themes](docs/quick-capture-tags.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -49,6 +51,11 @@ storage, and it copies only the images the user kept.
 Each `CaptureItem` is a card the user can keep, drop or, if it has a quote, edit.
 `CaptureItem.Reading` holds the place of text that is still being recognized. Save
 waits for it only while it is ticked.
+
+`TagStrip` offers tags above the buttons. While the cursor is in a `#tag`, tapping
+one completes it in the text. Otherwise, or if the tag has a space in it, tapping
+attaches it as a chip. `saveCapture` stores attached and written tags together,
+once each. The vocabulary is read once per sheet, and seton-core ranks it in memory.
 
 ## Rules
 

@@ -83,6 +83,15 @@ data class SaveNoteInput(
     val contexts: List<ContextContent> = emptyList(),
 )
 
+/** Labels are unique when lowercased. */
+data class KnownTag(val label: String, val useCount: Long)
+
+/** Two tags that appear on the same [useCount] notes. */
+data class TagPair(val left: String, val right: String, val useCount: Long)
+
+/** Every tag in use, and which go together. Ranking reads it instead of storage. */
+data class TagVocabulary(val tags: List<KnownTag> = emptyList(), val pairs: List<TagPair> = emptyList())
+
 enum class SyncState { Unpaired, Stopped, Running }
 
 sealed class SetonCoreException(message: String, cause: Throwable? = null) :
