@@ -16,6 +16,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![A month shaded by how many notes each day has, with one day's notes below, and a day without notes, in both themes](docs/calendar.png)
 
+![Every tag with its note count and related tags, and one being renamed, in both themes](docs/tags.png)
+
 ![The Digital Assistant card above the notes, then Settings before and after Seton is the assistant, in both themes](docs/assistant-onboarding.png)
 
 ## Build
@@ -98,6 +100,17 @@ Tapping a tag or clearing the field doesn't wait.
   seton-core, so a shade means the same in every month.
 - **Changing the month keeps the chosen day** and its notes. Today changes both.
 - **seton-core lists at most 200 notes for a day.** The header says so when it cuts.
+
+## Tags
+
+- **Counts come from stored tags,** the ones seton-core can rename and delete. A tag no
+  note has any more stays in the list, without notes, until it is deleted.
+- **Renaming never merges.** seton-core can merge a tag into an existing one, but that
+  can't be undone, so a taken name is an error in the dialog.
+- **`#tags` written in a note's text stay as they are.** Renaming and deleting change only
+  the tags attached to notes.
+- **Tapping a tag opens a search of its own,** apart from the Search tab, so Back returns
+  to the list and the tab keeps its search.
 
 ## Rules
 

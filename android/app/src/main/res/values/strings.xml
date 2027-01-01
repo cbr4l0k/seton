@@ -51,6 +51,30 @@
     <string name="calendar_empty_title">No notes on this day</string>
     <string name="calendar_empty_body">Days with notes are shaded. The stronger the shade, the more you wrote.</string>
     <string name="calendar_cut">Showing the latest %1$d of %2$d.</string>
+    <string name="tags_title">Tags</string>
+    <string name="tags_hint">Filter tags</string>
+    <string name="tags_most_used">Most used</string>
+    <string name="tags_alphabetical">A to Z</string>
+    <string name="tags_empty_title">No tags yet</string>
+    <string name="tags_empty_body">Add a tag to a note and it will be listed here.</string>
+    <string name="tags_no_match_body">No tag has that in its name.</string>
+    <string name="tags_related">Often with %s</string>
+    <string name="tag_options">Options for #%s</string>
+    <string name="tag_rename">Rename</string>
+    <string name="tag_rename_title">Rename tag</string>
+    <plurals name="tag_rename_body">
+        <item quantity="one">This changes the tag on %d note.</item>
+        <item quantity="other">This changes the tag on %d notes.</item>
+    </plurals>
+    <string name="tag_duplicate">You already have a tag with that name.</string>
+    <string name="tag_rename_failed">This tag couldn’t be renamed. Try again.</string>
+    <string name="tag_delete_title">Delete #%s?</string>
+    <string name="tag_unused">No notes have this tag.</string>
+    <plurals name="tag_delete_body">
+        <item quantity="one">It will be taken off %d note. The note itself stays.</item>
+        <item quantity="other">It will be taken off %d notes. The notes themselves stay.</item>
+    </plurals>
+    <string name="tag_delete_failed">This tag couldn’t be deleted. Try again.</string>
     <string name="settings_title">Settings</string>
     <string name="assistant_title">Digital assistant</string>
     <string name="assistant_active">Active</string>

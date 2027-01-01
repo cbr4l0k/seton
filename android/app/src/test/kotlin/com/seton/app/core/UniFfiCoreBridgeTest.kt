@@ -134,10 +134,36 @@ class UniFfiCoreBridgeTest {
         assertEquals(
             TagVocabulary(
                 tags = listOf(KnownTag("Rust", 3), KnownTag("gpui", 1)),
-                pairs = listOf(TagPair("gpui", "Rust", 1)),
+                pairs = listOf(TagPair("gpui", "Rust", 1), TagPair("books", "Rust", 2)),
             ),
             UniFfiCoreBridge(FakeMobileCore()).tagVocabulary(),
         )
+    }
+
+    @Test
+    fun mapsStoredTagsWithTheirRelatedOnes() = runTest {
+        assertEquals(
+            listOf(
+                StoredTag("1", "Rust", 3, listOf("books", "gpui")),
+                StoredTag("2", "gpui", 1, listOf("Rust")),
+                StoredTag("3", "books", 2, listOf("Rust")),
+                StoredTag("4", "unused", 0),
+            ),
+            UniFfiCoreBridge(FakeMobileCore()).listTags(),
+        )
+    }
+
+    @Test
+    fun renamesAndDeletesTags() = runTest {
+        val fake = FakeMobileCore()
+        val bridge = UniFfiCoreBridge(fake)
+        bridge.renameTag("1", "Oxide")
+        bridge.deleteTag("2")
+        assertEquals(listOf("1" to "Oxide", "2" to null), fake.tagWrites)
+
+        fake.nextError = MobileException.Invalid("a text context with that label already exists")
+        val duplicate = runCatching { bridge.renameTag("1", "gpui") }
+        assertThrows(SetonCoreException.Invalid::class.java) { duplicate.getOrThrow() }
     }
 
     private fun hit(
@@ -252,6 +278,8 @@ class UniFfiCoreBridgeTest {
         var onSearch: (String) -> List<NoteSearchResult> = { emptyList() }
         var closed = false
         val deletedIds = mutableListOf<String>()
+        /** Each tag written to, with its new label, or null if it was deleted. */
+        val tagWrites = mutableListOf<Pair<String, String?>>()
         private var stored: FfiNoteDetail? = null
 
         private fun checkError() {
@@ -427,12 +455,23 @@ class UniFfiCoreBridgeTest {
             return WorkspaceBootstrap(
                 history = emptyList(),
                 knownTextContexts = listOf(KnownTextContext("Rust", "rust", 3), KnownTextContext("gpui", "gpui", 1)),
-                textContextRelationships = listOf(TextContextRelationship("gpui", "Rust", 1)),
-                editableTextContexts = emptyList(),
+                textContextRelationships = listOf(
+                    TextContextRelationship("gpui", "Rust", 1),
+                    TextContextRelationship("books", "Rust", 2),
+                ),
+                editableTextContexts = listOf(
+                    EditableTextContext("1", "Rust", "rust", 3),
+                    EditableTextContext("2", "gpui", "gpui", 1),
+                    EditableTextContext("3", "books", "books", 2),
+                    EditableTextContext("4", "unused", "unused", 0),
+                ),
                 unreviewedCount = 0u,
             )
         }
-        override suspend fun deleteTextContext(id: String) = error("unused")
+        override suspend fun deleteTextContext(id: String) {
+            checkError()
+            tagWrites += id to null
+        }
         override suspend fun filterNotesByDay(date: String): FfiDayNotes {
             checkError()
             return FfiDayNotes(date, listRecentNotes(200u), 201u)
@@ -451,7 +490,10 @@ class UniFfiCoreBridgeTest {
             return listOf(DayCount(from, 2u), DayCount(to, 1u))
         }
         override suspend fun renameOrMergeTextContext(id: String, label: String): Boolean = error("unused")
-        override suspend fun renameTextContext(id: String, label: String) = error("unused")
+        override suspend fun renameTextContext(id: String, label: String) {
+            checkError()
+            tagWrites += id to label
+        }
         override suspend fun searchNotes(query: String): List<NoteSearchResult> {
             searches += query
             return onSearch(query)

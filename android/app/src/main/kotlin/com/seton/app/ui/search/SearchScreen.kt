@@ -57,9 +57,11 @@ import com.seton.app.ui.feed.currentTime
 import com.seton.app.ui.feed.relativeTime
 import java.time.Instant
 
+/** [onBack] is for when this isn't a tab, and so needs its own way out. */
 @Composable
 fun SearchScreen(
     onOpenNote: (String) -> Unit,
+    onBack: (() -> Unit)? = null,
     viewModel: SearchViewModel = viewModel(factory = SearchViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -71,9 +73,11 @@ fun SearchScreen(
             SearchField(
                 viewModel.query,
                 viewModel::search,
+                hint = stringResource(R.string.search_hint),
                 // Coming back from a note, the keyboard would cover the results.
                 focusAtFirst = viewModel.query.isEmpty() && tags.isEmpty(),
                 Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 8.dp),
+                onBack,
             )
             TagFilters(tags, loaded?.offeredTags.orEmpty(), viewModel::toggleTag)
             Box(Modifier.weight(1f)) { Results(state, onOpenNote) }
@@ -82,11 +86,13 @@ fun SearchScreen(
 }
 
 @Composable
-private fun SearchField(
+internal fun SearchField(
     query: String,
     onSearch: (String) -> Unit,
+    hint: String,
     focusAtFirst: Boolean,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = remember { FocusRequester() }
@@ -95,8 +101,14 @@ private fun SearchField(
         query,
         onSearch,
         modifier.fillMaxWidth().focusRequester(focus),
-        placeholder = { Text(stringResource(R.string.search_hint)) },
-        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
+        placeholder = { Text(hint) },
+        leadingIcon = {
+            if (onBack == null) {
+                Icon(painterResource(R.drawable.ic_search), contentDescription = null)
+            } else {
+                IconButton(onBack) { Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back)) }
+            }
+        },
         trailingIcon = {
             if (query.isNotEmpty()) {
                 IconButton(

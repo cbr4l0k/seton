@@ -42,14 +42,14 @@ internal class SearchWords(query: String) {
         )
     }
 
-    private companion object {
+    companion object {
         /** What seton-core asks of FTS5's `snippet()`. */
-        const val SNIPPET_WORDS = 18
-        const val ELLIPSIS = "..."
-        const val WORDS_BEFORE_MATCH = 4
-        val ACCENTS = Regex("[\u0300-\u036F]")
+        private const val SNIPPET_WORDS = 18
+        private const val ELLIPSIS = "..."
+        private const val WORDS_BEFORE_MATCH = 4
+        private val ACCENTS = Regex("[\u0300-\u036F]")
 
-        fun tokens(text: String): List<IntRange> = buildList {
+        private fun tokens(text: String): List<IntRange> = buildList {
             var start = -1
             var at = 0
             while (at < text.length) {
@@ -66,10 +66,10 @@ internal class SearchWords(query: String) {
             if (start >= 0) add(start until text.length)
         }
 
-        fun isWordChar(char: Int) = Character.isLetterOrDigit(char) ||
+        private fun isWordChar(char: Int) = Character.isLetterOrDigit(char) ||
             Character.getType(char).toByte().let { it == Character.LETTER_NUMBER || it == Character.OTHER_NUMBER }
 
-        /** Recomposed afterwards, so that Hangul still matches by syllable. */
+        /** Drops case and accents. Recomposed afterwards, so that Hangul still matches by syllable. */
         fun fold(token: String): String = Normalizer.normalize(
             Normalizer.normalize(token, Normalizer.Form.NFD).replace(ACCENTS, ""),
             Normalizer.Form.NFC,

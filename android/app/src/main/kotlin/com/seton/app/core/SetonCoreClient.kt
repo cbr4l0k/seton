@@ -46,6 +46,12 @@ class SetonCoreClient(
 
     suspend fun tagVocabulary(): TagVocabulary = call { tagVocabulary() }
 
+    suspend fun listTags(): List<StoredTag> = call { listTags() }
+
+    suspend fun renameTag(id: String, label: String) = call { renameTag(id, label) }
+
+    suspend fun deleteTag(id: String) = call { deleteTag(id) }
+
     suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String> =
         call { rankTags(query, selected, vocabulary) }
 

@@ -148,7 +148,8 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
 
     override suspend fun tagVocabulary(): TagVocabulary = guarded {
         val byNote = db.rawQuery(
-            "SELECT note_id, value FROM capture_contexts JOIN notes ON notes.id = note_id " +
+            "SELECT note_id, text_contexts.label FROM capture_contexts JOIN notes ON notes.id = note_id " +
+                "JOIN text_contexts ON text_contexts.id = value " +
                 "WHERE kind = 'text' AND deleted_at IS NULL ORDER BY capture_contexts.created_at",
             null,
         ).mapRows { getString(0) to getString(1) }
@@ -159,8 +160,64 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
             tags = sets.flatten().groupingBy { it }.eachCount()
                 .map { (key, count) -> KnownTag(labels.getValue(key), count.toLong()) },
             pairs = pairs.groupingBy { it }.eachCount()
-                .map { (pair, count) -> TagPair(pair.first, pair.second, count.toLong()) },
+                .map { (pair, count) ->
+                    TagPair(labels.getValue(pair.first), labels.getValue(pair.second), count.toLong())
+                },
         )
+    }
+
+    override suspend fun listTags(): List<StoredTag> {
+        val related = tagVocabulary().pairs.related()
+        return guarded {
+            db.rawQuery(
+                "SELECT text_contexts.id, text_contexts.label, COUNT(capture_contexts.id) FROM text_contexts " +
+                    "LEFT JOIN capture_contexts ON kind = 'text' AND value = text_contexts.id " +
+                    "GROUP BY text_contexts.id",
+                null,
+            ).mapRows {
+                StoredTag(getString(0), getString(1), getLong(2), related[getString(1).lowercase()].orEmpty())
+            }
+        }
+    }
+
+    override suspend fun renameTag(id: String, label: String) = guarded {
+        val trimmed = label.trim()
+        if (trimmed.isEmpty()) throw SetonCoreException.Invalid("text context label cannot be empty")
+        transaction {
+            if ((findTag(trimmed) ?: id) != id) {
+                throw SetonCoreException.Invalid("a text context with that label already exists")
+            }
+            val row = ContentValues().apply {
+                put("label", trimmed)
+                put("normalized_label", trimmed.lowercase())
+            }
+            if (db.update("text_contexts", row, "id = ?", arrayOf(id)) == 0) {
+                throw SetonCoreException.NotFound("text context not found")
+            }
+        }
+    }
+
+    override suspend fun deleteTag(id: String) = guarded {
+        transaction {
+            val now = System.currentTimeMillis()
+            db.rawQuery("SELECT id FROM capture_contexts WHERE kind = 'text' AND value = ?", arrayOf(id))
+                .mapRows { getString(0) }
+                .forEach { removeContext(it, now) }
+            if (db.delete("text_contexts", "id = ?", arrayOf(id)) > 0) addTombstone("text_context", id, now)
+        }
+    }
+
+    private fun findTag(label: String): String? =
+        db.rawQuery("SELECT id FROM text_contexts WHERE normalized_label = ?", arrayOf(label.trim().lowercase()))
+            .mapRows { getString(0) }.firstOrNull()
+
+    private fun findOrCreateTag(label: String): String = findTag(label) ?: UUID.randomUUID().toString().also {
+        val row = ContentValues().apply {
+            put("id", it)
+            put("label", label.trim())
+            put("normalized_label", label.trim().lowercase())
+        }
+        db.insertOrThrow("text_contexts", null, row)
     }
 
     override suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary) =
@@ -236,16 +293,18 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
 
     private fun removeContext(id: String, now: Long) {
         db.delete("capture_contexts", "id = ?", arrayOf(id))
-        db.execSQL(
-            "INSERT INTO sync_tombstones VALUES ('capture_context', ?, ?)",
-            arrayOf<Any>(id, now),
-        )
+        addTombstone("capture_context", id, now)
     }
+
+    private fun addTombstone(type: String, id: String, now: Long) =
+        db.execSQL("INSERT INTO sync_tombstones VALUES (?, ?, ?)", arrayOf<Any>(type, id, now))
 
     private fun contextsOf(noteId: String): List<CaptureContext> =
         db.rawQuery(
-            "SELECT id, created_at, updated_at, kind, value, label, quote, media_artist, " +
-                "media_position_ms FROM capture_contexts WHERE note_id = ? ORDER BY sort_order",
+            "SELECT capture_contexts.id, created_at, updated_at, kind, COALESCE(text_contexts.label, value), " +
+                "capture_contexts.label, quote, media_artist, media_position_ms FROM capture_contexts " +
+                "LEFT JOIN text_contexts ON kind = 'text' AND text_contexts.id = value " +
+                "WHERE note_id = ? ORDER BY sort_order",
             arrayOf(noteId),
         ).mapRows {
             CaptureContext(
@@ -272,7 +331,7 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
         when (val content = this@toRow) {
             is ContextContent.Tag -> {
                 put("kind", "text")
-                put("value", content.label)
+                put("value", findOrCreateTag(content.label))
             }
             is ContextContent.Url -> {
                 put("kind", "url")
@@ -317,11 +376,14 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
             """CREATE TABLE IF NOT EXISTS notes (
                 id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL, deleted_at INTEGER, reviewed_at INTEGER)""",
+            // For a tag, `value` is the ID of its text context.
             """CREATE TABLE IF NOT EXISTS capture_contexts (
                 id TEXT PRIMARY KEY, note_id TEXT NOT NULL REFERENCES notes(id),
                 kind TEXT NOT NULL, value TEXT, label TEXT, quote TEXT, media_artist TEXT,
                 media_position_ms INTEGER, sort_order INTEGER NOT NULL,
                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS text_contexts (
+                id TEXT PRIMARY KEY, label TEXT NOT NULL, normalized_label TEXT NOT NULL UNIQUE)""",
             "CREATE INDEX IF NOT EXISTS capture_contexts_note ON capture_contexts(note_id)",
             """CREATE TABLE IF NOT EXISTS sync_tombstones (
                 entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, deleted_at INTEGER NOT NULL,

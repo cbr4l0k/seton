@@ -49,6 +49,18 @@ interface SetonCoreBridge {
 
     suspend fun tagVocabulary(): TagVocabulary
 
+    /** Every tag, including those no note has any more. */
+    suspend fun listTags(): List<StoredTag>
+
+    /**
+     * Changes the label on every note that has the tag. `#tags` written in a note's text stay as they are.
+     * [SetonCoreException.Invalid] if [label] is blank or belongs to another tag.
+     */
+    suspend fun renameTag(id: String, label: String)
+
+    /** Takes the tag off every note. The notes stay. */
+    suspend fun deleteTag(id: String)
+
     /**
      * The best few labels for [query], or the most used if it is blank. Leaves out
      * [selected] and favors tags that often go with them. Doesn't read storage.
