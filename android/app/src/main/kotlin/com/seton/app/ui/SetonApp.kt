@@ -32,6 +32,7 @@ import com.seton.app.ui.calendar.CalendarScreen
 import com.seton.app.ui.editor.EditorScreen
 import com.seton.app.ui.feed.FeedScreen
 import com.seton.app.ui.search.SearchScreen
+import com.seton.app.ui.settings.SettingsScreen
 
 /**
  * The screens in the navigation bar. To add one, add an entry here and a
@@ -47,6 +48,7 @@ internal enum class TopLevel(
     Calendar("calendar", R.string.calendar_title, R.drawable.ic_calendar),
 }
 
+private const val SETTINGS = "settings"
 private const val EDITOR = "editor"
 
 /** Editor argument. Absent for a new note. */
@@ -87,10 +89,14 @@ fun SetonApp() {
                 FeedScreen(
                     onNewNote = dropUnlessResumed { navController.navigate(EDITOR) },
                     onOpenNote = openNote,
+                    onOpenSettings = dropUnlessResumed { navController.navigate(SETTINGS) },
                 )
             }
             composable(TopLevel.Search.route) { SearchScreen(onOpenNote = openNote) }
             composable(TopLevel.Calendar.route) { CalendarScreen(onOpenNote = openNote) }
+            composable(SETTINGS) {
+                SettingsScreen(onClose = { navController.popBackStack(SETTINGS, inclusive = true) })
+            }
             composable(
                 EDITOR_ROUTE,
                 arguments = listOf(navArgument(NOTE_ID) {

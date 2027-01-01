@@ -28,6 +28,7 @@ import com.seton.app.core.SaveNoteInput
 import java.io.File
 import java.time.Duration
 import kotlinx.coroutines.runBlocking
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -43,6 +44,12 @@ class FeedScreenTest {
 
     private val app get() = compose.activity.application as SetonApplication
     private val notes get() = app.container.notes
+
+    @Before
+    fun dismissAssistantCard() {
+        compose.waitUntilExactlyOneExists(hasText("Not now"), TIMEOUT)
+        compose.onNodeWithText("Not now").performClick()
+    }
 
     @Test
     fun reviewingMovesANoteOutOfUnreviewed() {

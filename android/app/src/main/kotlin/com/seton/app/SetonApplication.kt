@@ -5,11 +5,14 @@ import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.StrictMode
 import androidx.lifecycle.ProcessLifecycleOwner
+import com.seton.app.capture.assist.AssistantStatus
+import com.seton.app.capture.assist.SystemAssistantStatus
 import com.seton.app.core.NoteRepository
 import com.seton.app.core.SetonCoreBridge
 import com.seton.app.core.SetonCoreClient
 import com.seton.app.core.SyncLifecycle
 import com.seton.app.core.UniFfiCoreBridge
+import com.seton.app.ui.assistant.AssistantOnboarding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,8 +40,10 @@ open class SetonApplication : Application() {
 class AppContainer(
     context: Context,
     bridgeFactory: SetonCoreBridge.Factory = UniFfiCoreBridge,
+    val assistantStatus: AssistantStatus = SystemAssistantStatus(context),
 ) {
     val core = SetonCoreClient(bridgeFactory) { context.filesDir }
     val notes = NoteRepository(core)
+    val assistantOnboarding = AssistantOnboarding(context)
     val syncLifecycle = SyncLifecycle(core, CoroutineScope(SupervisorJob() + Dispatchers.Default))
 }
