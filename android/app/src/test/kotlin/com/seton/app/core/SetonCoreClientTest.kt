@@ -42,6 +42,9 @@ class SetonCoreClientTest {
         override suspend fun listNotesOnDay(date: LocalDate) =
             DayNotes(date, emptyList(), 0).also { record("listOnDay") }
         override suspend fun tagVocabulary() = TagVocabulary().also { record("vocabulary") }
+        override suspend fun listTags() = emptyList<StoredTag>().also { record("listTags") }
+        override suspend fun renameTag(id: String, label: String) = record("renameTag")
+        override suspend fun deleteTag(id: String) = record("deleteTag")
         override suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary) =
             emptyList<String>().also { record("rank") }
         override suspend fun inlineTags(body: String) = emptyList<String>().also { record("inline") }
@@ -68,13 +71,17 @@ class SetonCoreClientTest {
         client.countNotesByDay(LocalDate.EPOCH, LocalDate.EPOCH)
         client.listNotesOnDay(LocalDate.EPOCH)
         client.tagVocabulary()
+        client.listTags()
+        client.renameTag("id", "label")
+        client.deleteTag("id")
         client.rankTags("", emptyList(), TagVocabulary())
         client.inlineTags("body")
         client.shutdown()
         assertEquals(
             listOf(
                 "filesDir", "open", "list", "listUnreviewed", "review", "get", "save", "delete",
-                "search", "countByDay", "listOnDay", "vocabulary", "rank", "inline", "shutdown",
+                "search", "countByDay", "listOnDay", "vocabulary", "listTags", "renameTag", "deleteTag",
+                "rank", "inline", "shutdown",
             ),
             calls,
         )

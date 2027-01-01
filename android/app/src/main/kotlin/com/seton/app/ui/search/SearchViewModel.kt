@@ -12,6 +12,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.seton.app.core.NoteRepository
 import com.seton.app.core.NoteSearchResult
 import com.seton.app.core.SetonCoreException
+import com.seton.app.ui.TAG
 import com.seton.app.ui.container
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -50,7 +51,8 @@ class SearchViewModel(
     var query by mutableStateOf(savedState.get<String>(QUERY).orEmpty())
         private set
 
-    val tags: StateFlow<List<String>> = savedState.getStateFlow(TAGS, emptyList())
+    val tags: StateFlow<List<String>> =
+        savedState.getStateFlow(TAGS, listOfNotNull(savedState[TAG]))
 
     private val request = MutableStateFlow(Request(query, tags.value))
 

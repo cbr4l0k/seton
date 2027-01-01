@@ -194,6 +194,55 @@ class LocalCoreBridgeTest {
     }
 
     @Test
+    fun renamesAndDeletesTagsAsSetonCoreDoes() = runTest {
+        var bridge = open()
+        suspend fun save(vararg tags: String) =
+            bridge.saveNote(SaveNoteInput(body = "body", contexts = tags.map(ContextContent::Tag)))
+        suspend fun tag(label: String) = bridge.listTags().single { it.label == label }
+        val note = save("Diseño", "gpui")
+        save("diseño", "books")
+        save("DISEÑO", "books")
+        bridge.deleteNote(save("unused", "Diseño").id)
+        assertEquals(
+            mapOf(
+                "Diseño" to (3L to listOf("books", "gpui")),
+                "gpui" to (1L to listOf("Diseño")),
+                "books" to (2L to listOf("Diseño")),
+                "unused" to (0L to emptyList()),
+            ),
+            bridge.listTags().associate { it.label to (it.useCount to it.related) },
+        )
+
+        val renamed = tag("Diseño")
+        assertInvalid { bridge.renameTag(renamed.id, "  ") }
+        assertInvalid { bridge.renameTag(renamed.id, " GPUI ") }
+        bridge.renameTag(renamed.id, "DISEÑO")
+        bridge.renameTag(renamed.id, " craft ")
+        assertNotFound { bridge.renameTag("missing", "other") }
+        bridge.shutdown()
+
+        bridge = open()
+        assertEquals(renamed.copy(label = "craft"), tag("craft"))
+        assertEquals(listOf("craft"), tag("gpui").related)
+        // The same attachment with a new label, so an edit doesn't replace it.
+        assertEquals(
+            note.contexts.first().id to ContextContent.Tag("craft"),
+            bridge.getNote(note.id).contexts.first().let { it.id to it.content },
+        )
+        assertEquals(3, bridge.searchNotes("", listOf("craft")).size)
+        assertEquals(emptyList<Any>(), bridge.searchNotes("", listOf("diseño")))
+
+        bridge.deleteTag(renamed.id)
+        bridge.deleteTag(tag("unused").id)
+        assertEquals(setOf("gpui", "books"), bridge.listTags().map { it.label }.toSet())
+        assertEquals(emptyList<String>(), tag("gpui").related)
+        assertEquals(listOf(ContextContent.Tag("gpui")), bridge.getNote(note.id).contexts.map { it.content })
+        assertEquals(3, bridge.listRecentNotes(10).size)
+        bridge.shutdown()
+        assertEquals(2, query("SELECT 1 FROM sync_tombstones WHERE entity_type = 'text_context'").size)
+    }
+
+    @Test
     fun searchesBodiesTagsQuotesAndSources() = runTest {
         val bridge = open()
         suspend fun save(body: String, vararg contexts: ContextContent) =
@@ -265,6 +314,11 @@ class LocalCoreBridgeTest {
                 """.trimIndent()
             ),
         )
+    }
+
+    private suspend fun assertInvalid(block: suspend () -> Unit) {
+        val result = runCatching { block() }
+        assertThrows(SetonCoreException.Invalid::class.java) { result.getOrThrow() }
     }
 
     private suspend fun assertNotFound(block: suspend () -> Unit) {

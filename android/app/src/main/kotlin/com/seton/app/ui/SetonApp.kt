@@ -1,5 +1,6 @@
 package com.seton.app.ui
 
+import android.net.Uri
 import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.WindowInsets
@@ -33,6 +34,7 @@ import com.seton.app.ui.editor.EditorScreen
 import com.seton.app.ui.feed.FeedScreen
 import com.seton.app.ui.search.SearchScreen
 import com.seton.app.ui.settings.SettingsScreen
+import com.seton.app.ui.tags.TagsScreen
 
 /**
  * The screens in the navigation bar. To add one, add an entry here and a
@@ -46,6 +48,7 @@ internal enum class TopLevel(
     Notes("notes", R.string.notes_title, R.drawable.ic_notes),
     Search("search", R.string.search_title, R.drawable.ic_search),
     Calendar("calendar", R.string.calendar_title, R.drawable.ic_calendar),
+    Tags("tags", R.string.tags_title, R.drawable.ic_tag),
 }
 
 private const val SETTINGS = "settings"
@@ -55,6 +58,12 @@ private const val EDITOR = "editor"
 internal const val NOTE_ID = "noteId"
 
 private const val EDITOR_ROUTE = "$EDITOR?$NOTE_ID={$NOTE_ID}"
+
+/** The tag a search opened from Tags starts with. Absent in the Search tab. */
+internal const val TAG = "tag"
+
+private const val TAGGED = "tagged"
+private const val TAGGED_ROUTE = "$TAGGED?$TAG={$TAG}"
 
 @Composable
 fun SetonApp() {
@@ -94,6 +103,20 @@ fun SetonApp() {
             }
             composable(TopLevel.Search.route) { SearchScreen(onOpenNote = openNote) }
             composable(TopLevel.Calendar.route) { CalendarScreen(onOpenNote = openNote) }
+            composable(TopLevel.Tags.route) {
+                TagsScreen(
+                    onOpenTag = { label ->
+                        navController.navigate("$TAGGED?$TAG=${Uri.encode(label)}") { launchSingleTop = true }
+                    },
+                )
+            }
+            // Apart from the Search tab, so that it keeps its own search and Back returns to the tags.
+            composable(TAGGED_ROUTE, arguments = listOf(navArgument(TAG) { type = NavType.StringType })) {
+                SearchScreen(
+                    onOpenNote = openNote,
+                    onBack = { navController.popBackStack(TAGGED_ROUTE, inclusive = true) },
+                )
+            }
             composable(SETTINGS) {
                 SettingsScreen(onClose = { navController.popBackStack(SETTINGS, inclusive = true) })
             }

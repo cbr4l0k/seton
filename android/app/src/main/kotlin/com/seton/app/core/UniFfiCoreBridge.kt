@@ -104,6 +104,24 @@ class UniFfiCoreBridge internal constructor(
         )
     }
 
+    override suspend fun listTags(): List<StoredTag> = guarded {
+        val workspace = mobile.bootstrapWorkspace()
+        val related = workspace.textContextRelationships
+            .map { TagPair(it.left, it.right, it.useCount) }.related()
+        workspace.editableTextContexts.map {
+            StoredTag(it.id, it.label, it.useCount, related[it.label.lowercase()].orEmpty())
+        }
+    }
+
+    // `renameOrMergeTextContext` would join two tags without asking, and that can't be undone.
+    override suspend fun renameTag(id: String, label: String) = guarded {
+        mobile.renameTextContext(id, label)
+    }
+
+    override suspend fun deleteTag(id: String) = guarded {
+        mobile.deleteTextContext(id)
+    }
+
     override suspend fun rankTags(
         query: String,
         selected: List<String>,

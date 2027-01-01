@@ -31,6 +31,18 @@ class NoteRepository(private val core: SetonCoreClient) {
 
     suspend fun tagVocabulary(): TagVocabulary = core.tagVocabulary()
 
+    suspend fun listTags(): List<StoredTag> = core.listTags()
+
+    suspend fun renameTag(id: String, label: String) {
+        core.renameTag(id, label)
+        revision.update(Int::inc)
+    }
+
+    suspend fun deleteTag(id: String) {
+        core.deleteTag(id)
+        revision.update(Int::inc)
+    }
+
     suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String> =
         core.rankTags(query, selected, vocabulary)
 

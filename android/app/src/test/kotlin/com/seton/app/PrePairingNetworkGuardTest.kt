@@ -16,6 +16,7 @@ import com.seton.app.core.RecentNote
 import com.seton.app.core.SaveNoteInput
 import com.seton.app.core.SetonCoreBridge
 import com.seton.app.core.SetonCoreClient
+import com.seton.app.core.StoredTag
 import com.seton.app.core.SyncLifecycle
 import com.seton.app.core.SyncState
 import com.seton.app.core.TagVocabulary
@@ -158,6 +159,9 @@ class PrePairingNetworkGuardTest {
             override suspend fun countNotesByDay(from: LocalDate, to: LocalDate) = emptyMap<LocalDate, Int>()
             override suspend fun listNotesOnDay(date: LocalDate) = DayNotes(date, emptyList(), 0)
             override suspend fun tagVocabulary() = TagVocabulary()
+            override suspend fun listTags() = emptyList<StoredTag>()
+            override suspend fun renameTag(id: String, label: String) = Unit
+            override suspend fun deleteTag(id: String) = Unit
             override suspend fun rankTags(
                 query: String,
                 selected: List<String>,

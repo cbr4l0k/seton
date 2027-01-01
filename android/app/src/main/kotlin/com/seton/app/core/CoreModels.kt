@@ -124,6 +124,22 @@ data class TagPair(val left: String, val right: String, val useCount: Long)
 /** Every tag in use, and which go together. Ranking reads it instead of storage. */
 data class TagVocabulary(val tags: List<KnownTag> = emptyList(), val pairs: List<TagPair> = emptyList())
 
+/** A tag as it can be managed. The [id] outlives renaming. Labels are unique when lowercased. */
+data class StoredTag(
+    val id: String,
+    val label: String,
+    /** How many notes have it. A tag stays at 0 until it is deleted. */
+    val useCount: Long,
+    /** The tags it shares notes with, most often first. */
+    val related: List<String> = emptyList(),
+)
+
+/** By lowercased label, the labels each tag shares notes with, most often first. */
+internal fun List<TagPair>.related(): Map<String, List<String>> =
+    flatMap { listOf(Triple(it.left, it.right, it.useCount), Triple(it.right, it.left, it.useCount)) }
+        .sortedWith(compareByDescending<Triple<String, String, Long>> { it.third }.thenBy { it.second.lowercase() })
+        .groupBy({ it.first.lowercase() }, { it.second })
+
 enum class SyncState { Unpaired, Stopped, Running }
 
 sealed class SetonCoreException(message: String, cause: Throwable? = null) :
