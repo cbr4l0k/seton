@@ -142,6 +142,45 @@ class LocalCoreBridgeTest {
     }
 
     @Test
+    fun searchesBodiesTagsQuotesAndSources() = runTest {
+        val bridge = open()
+        suspend fun save(body: String, vararg contexts: ContextContent) =
+            bridge.saveNote(SaveNoteInput(body = body, contexts = contexts.toList())).id
+        suspend fun find(query: String, vararg tags: String) =
+            bridge.searchNotes(query, tags.toList()).map { it.id }.toSet()
+
+        val body = save("🚀 Una canción", ContextContent.Tag("Música"))
+        val quoted = save("", ContextContent.Url("https://example.org", "Radio", "the song 🎵 ends"))
+        val media = save("Loud", ContextContent.Source(label = "Songs", mediaArtist = "Björk"), ContextContent.Tag("música"))
+        bridge.deleteNote(save("canción borrada"))
+
+        assertEquals(setOf(body), find("cancion"))
+        assertEquals(setOf(quoted, media), find("SONG"))
+        assertEquals(setOf(media), find("bjork loud"))
+        assertEquals(emptySet<String>(), find("ong"))
+        assertEquals(emptySet<String>(), find("🚀"))
+        assertEquals(emptySet<String>(), find(" "))
+
+        assertEquals(setOf(body, media), find("", "MÚSICA"))
+        assertEquals(setOf(media), find("song", "música"))
+        assertEquals(emptySet<String>(), find("🚀", "música"))
+        assertEquals(emptySet<String>(), find("", "música", "other"))
+
+        val quote = bridge.searchNotes("song", emptyList()).single { it.id == quoted }
+        assertEquals(HighlightedText("the song 🎵 ends", listOf(4..7)), quote.quote)
+        assertNull(quote.source)
+        assertEquals(
+            HighlightedText("Songs Björk", listOf(6..10)),
+            bridge.searchNotes("björk", emptyList()).single().source,
+        )
+        assertEquals(
+            listOf(HighlightedText("Música", listOf(0..5))),
+            bridge.searchNotes("musica", emptyList()).single { it.id == body }.tags,
+        )
+        bridge.shutdown()
+    }
+
+    @Test
     fun ranksTagsAsSetonCoreDoes() {
         val vocabulary = TagVocabulary(
             tags = listOf(

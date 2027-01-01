@@ -56,6 +56,33 @@ data class RecentNote(
 /** [total] counts every unreviewed note, not only the ones in [notes]. */
 data class UnreviewedNotes(val notes: List<RecentNote>, val total: Int)
 
+/** [highlights] are UTF-16 offsets into [text]. */
+data class HighlightedText(val text: String, val highlights: List<IntRange> = emptyList())
+
+/** A note that matches a search, and where. */
+data class NoteSearchResult(
+    val id: String,
+    /** The part of the body around the match, or its start if the match is elsewhere. */
+    val preview: HighlightedText,
+    val updatedAt: Instant,
+    /** Every tag on the note, highlighted or not. */
+    val tags: List<HighlightedText>,
+    /** The passage that matches, if a quote does. */
+    val quote: HighlightedText? = null,
+    /** The link or source that matches, if one does. */
+    val source: HighlightedText? = null,
+    val reviewed: Boolean = false,
+    val contextKinds: Set<ContextKind> = emptySet(),
+)
+
+internal fun List<CaptureContext>.quotes(): List<String> = mapNotNull {
+    when (val content = it.content) {
+        is ContextContent.Url -> content.quote
+        is ContextContent.Source -> content.quote
+        else -> null
+    }
+}
+
 internal fun List<CaptureContext>.kinds(): Set<ContextKind> = flatMapTo(sortedSetOf()) {
     when (val content = it.content) {
         is ContextContent.Tag -> emptyList()

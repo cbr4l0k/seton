@@ -32,7 +32,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,8 +49,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.seton.app.R
 import com.seton.app.core.RecentNote
 import com.seton.app.ui.Message
-import java.time.Instant
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -204,12 +201,7 @@ private fun NoteList(
     onDelete: (String) -> Unit,
     onNearEnd: () -> Unit,
 ) {
-    val now by produceState(Instant.now(), notes) {
-        while (true) {
-            value = Instant.now()
-            delay(60_000)
-        }
-    }
+    val now by currentTime(notes)
     // The list holds its place by key, which would leave a new first note out of sight above.
     LaunchedEffect(notes.first().id) {
         if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)

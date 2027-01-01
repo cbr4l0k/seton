@@ -31,6 +31,12 @@ interface SetonCoreBridge {
     /** Leaves a tombstone so the deletion can sync. The ID can't be saved to again. */
     suspend fun deleteNote(noteId: String)
 
+    /**
+     * The best matches for [query] in bodies, tags, quotes and sources, on notes
+     * that have all of [tags]. A blank [query] finds every note with those tags.
+     */
+    suspend fun searchNotes(query: String, tags: List<String>): List<NoteSearchResult>
+
     suspend fun tagVocabulary(): TagVocabulary
 
     /**

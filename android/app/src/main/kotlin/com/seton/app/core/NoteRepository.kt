@@ -20,6 +20,9 @@ class NoteRepository(private val core: SetonCoreClient) {
 
     suspend fun getNote(noteId: String): NoteDetail = core.getNote(noteId)
 
+    suspend fun searchNotes(query: String, tags: List<String> = emptyList()): List<NoteSearchResult> =
+        core.searchNotes(query, tags)
+
     suspend fun tagVocabulary(): TagVocabulary = core.tagVocabulary()
 
     suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String> =

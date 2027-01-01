@@ -28,6 +28,8 @@ import androidx.compose.material3.SwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -39,15 +41,17 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.seton.app.R
 import com.seton.app.core.ContextKind
 import com.seton.app.core.RecentNote
 import java.time.Instant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private val CardShape = RoundedCornerShape(12.dp)
+internal val CardShape = RoundedCornerShape(12.dp)
 private const val MAX_TAGS = 3
 
 /** Swipe right to mark reviewed, left to delete. */
@@ -136,12 +140,12 @@ internal fun NoteCard(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (note.tags.isNotEmpty()) TagRow(note.tags)
+            TagRow(note.tags.map(::AnnotatedString))
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 40.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Details(note, now)
+                NoteDetails(note.reviewed, note.updatedAt, note.contextKinds, now)
                 Spacer(Modifier.weight(1f))
                 if (!note.reviewed) {
                     IconButton(onClick = onMarkReviewed) {
@@ -158,9 +162,14 @@ internal fun NoteCard(
 }
 
 @Composable
-private fun RowScope.Details(note: RecentNote, now: Instant) {
+internal fun RowScope.NoteDetails(
+    reviewed: Boolean,
+    updatedAt: Instant,
+    contextKinds: Set<ContextKind>,
+    now: Instant,
+) {
     val unreviewed = stringResource(R.string.filter_unreviewed)
-    if (!note.reviewed) {
+    if (!reviewed) {
         Box(
             Modifier
                 .padding(end = 8.dp)
@@ -170,11 +179,11 @@ private fun RowScope.Details(note: RecentNote, now: Instant) {
         )
     }
     Text(
-        relativeTime(note.updatedAt, now),
+        relativeTime(updatedAt, now),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    note.contextKinds.forEach { kind ->
+    contextKinds.forEach { kind ->
         Icon(
             painterResource(kind.icon),
             stringResource(kind.description),
@@ -185,7 +194,8 @@ private fun RowScope.Details(note: RecentNote, now: Instant) {
 }
 
 @Composable
-private fun TagRow(tags: List<String>) {
+internal fun TagRow(tags: List<AnnotatedString>) {
+    if (tags.isEmpty()) return
     FlowRow(
         Modifier.padding(top = 10.dp, end = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -204,7 +214,7 @@ private fun TagRow(tags: List<String>) {
 }
 
 @Composable
-private fun TagChip(label: String) {
+private fun TagChip(label: AnnotatedString) {
     Text(
         label,
         Modifier
@@ -215,6 +225,15 @@ private fun TagChip(label: String) {
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
+}
+
+/** Ticks every minute, to keep [relativeTime] right. */
+@Composable
+internal fun currentTime(key: Any): State<Instant> = produceState(Instant.now(), key) {
+    while (true) {
+        value = Instant.now()
+        delay(60_000)
+    }
 }
 
 /** "5 min. ago" within the week, then the date. */

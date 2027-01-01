@@ -12,6 +12,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![The most used tags, tags matching what is being typed, and related tags next to an attached one, in both themes](docs/quick-capture-tags.png)
 
+![Search results with matches marked in text, quotes, links and tags, then narrowed by a tag, in both themes](docs/search.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -56,6 +58,21 @@ waits for it only while it is ticked.
 one completes it in the text. Otherwise, or if the tag has a space in it, tapping
 attaches it as a chip. `saveCapture` stores attached and written tags together,
 once each. The vocabulary is read once per sheet, and seton-core ranks it in memory.
+
+## Search
+
+`SearchViewModel` waits 120 ms after a key, then cancels any search still running.
+Tapping a tag or clearing the field doesn't wait.
+
+- **Highlights are UTF-16 offsets.** seton-core counts UTF-8 bytes and
+  `seton-mobile` converts them. `HighlightedText.annotated` still cuts spans to the
+  text and never splits an emoji, since Compose crashes on a span that doesn't fit.
+- **seton-core returns its best 24 matches and can't filter them by tag.**
+  `UniFfiCoreBridge` filters them itself. If the page was full, it adds the tags to
+  the query first, so that tagged notes aren't cut off.
+- **Matches in quotes are marked in Kotlin.** seton-core finds them but doesn't say
+  where. `SearchWords` follows the same rules as the FTS5 index, and is also how
+  `LocalCoreBridge` searches.
 
 ## Rules
 

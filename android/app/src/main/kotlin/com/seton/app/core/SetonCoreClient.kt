@@ -35,6 +35,9 @@ class SetonCoreClient(
 
     suspend fun deleteNote(noteId: String) = call { deleteNote(noteId) }
 
+    suspend fun searchNotes(query: String, tags: List<String> = emptyList()): List<NoteSearchResult> =
+        call { searchNotes(query, tags) }
+
     suspend fun tagVocabulary(): TagVocabulary = call { tagVocabulary() }
 
     suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String> =

@@ -12,6 +12,7 @@ import uniffi.seton_mobile.CaptureContextKind as FfiCaptureContextKind
 import uniffi.seton_mobile.DayCount
 import uniffi.seton_mobile.DayNotes
 import uniffi.seton_mobile.EditableTextContext
+import uniffi.seton_mobile.HighlightedText as FfiHighlightedText
 import uniffi.seton_mobile.KnownTextContext
 import uniffi.seton_mobile.MobileCoreInterface
 import uniffi.seton_mobile.MobileException
@@ -23,6 +24,7 @@ import uniffi.seton_mobile.SaveNoteInput as FfiSaveNoteInput
 import uniffi.seton_mobile.SyncNote
 import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
 import uniffi.seton_mobile.TextContextRelationship
+import uniffi.seton_mobile.Utf16Range
 import uniffi.seton_mobile.WorkspaceBootstrap
 
 class UniFfiCoreBridgeTest {
@@ -121,6 +123,74 @@ class UniFfiCoreBridgeTest {
         )
     }
 
+    private fun hit(
+        id: String,
+        preview: FfiHighlightedText,
+        matchedTags: List<FfiHighlightedText> = emptyList(),
+        tags: List<String> = emptyList(),
+    ) = NoteSearchResult(id, preview, null, "2026-01-02T04:05:06+00:00", matchedTags, tags, false)
+
+    private fun ffi(text: String, vararg spans: Pair<Int, Int>) =
+        FfiHighlightedText(text, spans.map { (start, end) -> Utf16Range(start, end) })
+
+    @Test
+    fun mapsSearchResultsAndTheirHighlights() = runTest {
+        val fake = FakeMobileCore()
+        val bridge = UniFfiCoreBridge(fake)
+        bridge.saveNote(
+            SaveNoteInput("note-1", "😀 café", listOf(ContextContent.Url("https://x.org", "Cafés", "Un café 🚀 solo")))
+        )
+        fake.onSearch = {
+            listOf(
+                hit(
+                    "note-1",
+                    // The last two don't fit the text, and must not reach the screen.
+                    ffi("😀 café", 3 to 7, 5 to 99, 40 to 41),
+                    listOf(ffi("Café tips", 0 to 4), ffi("Cafés", 0 to 5)),
+                    listOf("other", "café tips"),
+                )
+            )
+        }
+
+        val result = bridge.searchNotes("cafe", emptyList()).single()
+        assertEquals(HighlightedText("😀 café", listOf(3..6, 5..6)), result.preview)
+        assertEquals(listOf(HighlightedText("other"), HighlightedText("Café tips", listOf(0..3))), result.tags)
+        assertEquals(HighlightedText("Cafés", listOf(0..4)), result.source)
+        assertEquals(HighlightedText("Un café 🚀 solo", listOf(3..6)), result.quote)
+        assertEquals(setOf(ContextKind.Link, ContextKind.Quote), result.contextKinds)
+        assertEquals(listOf("cafe"), fake.searches)
+    }
+
+    @Test
+    fun filtersSearchesByTag() = runTest {
+        val fake = FakeMobileCore()
+        val bridge = UniFfiCoreBridge(fake)
+        fake.onSearch = { listOf(hit("a", ffi("x"), tags = listOf("Rust", "gpui")), hit("b", ffi("x"), tags = listOf("rust"))) }
+        assertEquals(listOf("a"), bridge.searchNotes("x", listOf("rust", "GPUI")).map { it.id })
+        assertEquals(listOf("x"), fake.searches)
+
+        // With a full page, a tagged note may have been cut off, so the tag joins the query.
+        fake.onSearch = { query ->
+            if (query == "x") {
+                List(24) { hit("full-$it", ffi("x")) }
+            } else {
+                listOf(hit("late", ffi("x in rust", 0 to 1, 5 to 9), listOf(ffi("rust", 0 to 4)), listOf("rust")))
+            }
+        }
+        val late = bridge.searchNotes("x", listOf("rust")).single()
+        assertEquals("x rust", fake.searches.last())
+        assertEquals(HighlightedText("x in rust", listOf(0..0)), late.preview)
+        assertEquals(listOf(HighlightedText("rust")), late.tags)
+        assertEquals(null, late.source)
+
+        // No words to search for.
+        fake.searches.clear()
+        bridge.saveNote(SaveNoteInput("note-1", "body", listOf(ContextContent.Tag("rust"))))
+        assertEquals(listOf("note-1"), bridge.searchNotes(" ", listOf("rust")).map { it.id })
+        assertEquals(emptyList<Any>(), bridge.searchNotes("🚀", listOf("rust")))
+        assertEquals(emptyList<String>(), fake.searches)
+    }
+
     @Test
     fun mapsSyncStateAndLifecycle() = runTest {
         val fake = FakeMobileCore()
@@ -161,6 +231,8 @@ class UniFfiCoreBridgeTest {
         var status: FfiSyncStatus = FfiSyncStatus.STOPPED
         var shutDown = false
         var noteReads = 0
+        val searches = mutableListOf<String>()
+        var onSearch: (String) -> List<NoteSearchResult> = { emptyList() }
         var closed = false
         val deletedIds = mutableListOf<String>()
         private var stored: FfiNoteDetail? = null
@@ -345,7 +417,8 @@ class UniFfiCoreBridgeTest {
         }
         override suspend fun deleteTextContext(id: String) = error("unused")
         override suspend fun filterNotesByDay(date: String): DayNotes = error("unused")
-        override suspend fun filterNotesByTextContexts(labels: List<String>): List<FfiRecentNote> = error("unused")
+        override suspend fun filterNotesByTextContexts(labels: List<String>): List<FfiRecentNote> =
+            listRecentNotes(10u)
         override suspend fun getNoteForSync(noteId: String): SyncNote? = error("unused")
         override suspend fun listEditableTextContexts(): List<EditableTextContext> = error("unused")
         override suspend fun listNotesByReview(reviewed: Boolean?, limit: UInt, offset: UInt): ReviewNotes {
@@ -356,7 +429,10 @@ class UniFfiCoreBridgeTest {
         override suspend fun noteCountsByDay(from: String, to: String): List<DayCount> = error("unused")
         override suspend fun renameOrMergeTextContext(id: String, label: String): Boolean = error("unused")
         override suspend fun renameTextContext(id: String, label: String) = error("unused")
-        override suspend fun searchNotes(query: String): List<NoteSearchResult> = error("unused")
+        override suspend fun searchNotes(query: String): List<NoteSearchResult> {
+            searches += query
+            return onSearch(query)
+        }
         override suspend fun setNoteReviewed(noteId: String, reviewed: Boolean): FfiNoteDetail =
             stored!!.copy(reviewedAt = if (reviewed) "2026-01-03T00:00:00+00:00" else null)
                 .also { stored = it }
