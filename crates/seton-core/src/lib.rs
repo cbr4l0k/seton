@@ -10,6 +10,7 @@ pub mod mcp;
 pub mod paths;
 pub mod service;
 pub mod sync_crypto;
+pub mod sync_transport;
 pub mod url_titles;
 
 pub use active_context::{ActiveContext, ActiveContextKind, detect_active_context};
