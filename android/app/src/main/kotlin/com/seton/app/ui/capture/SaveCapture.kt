@@ -15,8 +15,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 
 /**
- * Stores the note with the [kept] items and confirms it with a toast. Returns
- * false if nothing was stored.
+ * Stores the note with the [kept] items, the attached [tags] and any `#tags` in
+ * [body], and confirms it with a toast. Returns false if nothing was stored.
  *
  * This is the only place a capture reaches storage. Once the user has tapped
  * Save, closing the sheet doesn't interrupt it.
@@ -26,6 +26,7 @@ internal suspend fun saveCapture(
     noteId: String,
     body: String,
     kept: List<CaptureItem>,
+    tags: List<String>,
 ): Boolean = withContext(NonCancellable + Dispatchers.IO) {
     val app = context.applicationContext as SetonApplication
     val written = mutableListOf<File>()
@@ -51,7 +52,9 @@ internal suspend fun saveCapture(
                 }
             }
         }
-        app.container.notes.saveNote(SaveNoteInput(noteId, body, contexts))
+        val notes = app.container.notes
+        val labels = (tags + notes.inlineTags(body)).distinctBy { it.lowercase() }
+        notes.saveNote(SaveNoteInput(noteId, body, contexts + labels.map(ContextContent::Tag)))
         withContext(Dispatchers.Main) {
             Toast.makeText(app, R.string.capture_saved, Toast.LENGTH_SHORT).show()
         }

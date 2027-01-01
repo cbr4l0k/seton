@@ -20,6 +20,13 @@ class NoteRepository(private val core: SetonCoreClient) {
 
     suspend fun getNote(noteId: String): NoteDetail = core.getNote(noteId)
 
+    suspend fun tagVocabulary(): TagVocabulary = core.tagVocabulary()
+
+    suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String> =
+        core.rankTags(query, selected, vocabulary)
+
+    suspend fun inlineTags(body: String): List<String> = core.inlineTags(body)
+
     suspend fun saveNote(input: SaveNoteInput): NoteDetail =
         core.saveNote(input).also { revision.update(Int::inc) }
 

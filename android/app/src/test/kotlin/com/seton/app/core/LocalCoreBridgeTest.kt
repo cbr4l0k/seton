@@ -125,6 +125,57 @@ class LocalCoreBridgeTest {
         bridge.shutdown()
     }
 
+    @Test
+    fun countsTagsAndPairsOnLiveNotes() = runTest {
+        val bridge = open()
+        suspend fun save(vararg tags: String) =
+            bridge.saveNote(SaveNoteInput(body = "body", contexts = tags.map(ContextContent::Tag)))
+        save("rust", "gpui")
+        save("rust", "gpui")
+        save("rust")
+        bridge.deleteNote(save("gone", "rust").id)
+
+        val vocabulary = bridge.tagVocabulary()
+        assertEquals(setOf(KnownTag("rust", 3), KnownTag("gpui", 2)), vocabulary.tags.toSet())
+        assertEquals(listOf(TagPair("gpui", "rust", 2)), vocabulary.pairs)
+        bridge.shutdown()
+    }
+
+    @Test
+    fun ranksTagsAsSetonCoreDoes() {
+        val vocabulary = TagVocabulary(
+            tags = listOf(
+                KnownTag("Design", 9), KnownTag("sign", 1), KnownTag("signal", 2),
+                KnownTag("Sixing", 5), KnownTag("books", 20), KnownTag("type", 1),
+            ),
+            pairs = listOf(TagPair("books", "type", 3)),
+        )
+        fun rank(query: String, vararg selected: String) = LocalTags.rank(query, selected.toList(), vocabulary)
+
+        // Exact, prefix, substring, then letters in order.
+        assertEquals(listOf("sign", "signal", "Design"), rank("Sign"))
+        assertEquals(listOf("Sixing"), rank("sxg"))
+        assertEquals(listOf("books", "Design", "Sixing", "signal", "sign", "type"), rank(""))
+        assertEquals("type", rank("", "BOOKS").first())
+        assertEquals(emptyList<String>(), rank("books", "Books"))
+    }
+
+    @Test
+    fun findsInlineTagsAsSetonCoreDoes() {
+        assertEquals(
+            listOf("diseño", "a/b-c", "done"),
+            LocalTags.extract(
+                """
+                # Heading about #diseño, and (#a/b-c) again #Diseño
+                ```
+                #fenced
+                ```
+                `#code` https://example.com/#anchor x#no #42 #1a2b3c #fa0 #done-
+                """.trimIndent()
+            ),
+        )
+    }
+
     private suspend fun assertNotFound(block: suspend () -> Unit) {
         val result = runCatching { block() }
         assertThrows(SetonCoreException.NotFound::class.java) { result.getOrThrow() }

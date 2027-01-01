@@ -78,5 +78,6 @@
     <string name="capture_quote_field">Quote</string>
     <string name="capture_opens_at_quote">Opens at the quote</string>
     <string name="capture_timestamp">@ %s</string>
+    <string name="capture_new_tag">New tag #%s</string>
     <string name="capture_read_screen">Read text</string>
 </resources>

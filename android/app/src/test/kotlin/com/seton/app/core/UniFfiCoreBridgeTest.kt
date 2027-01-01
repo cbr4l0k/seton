@@ -12,6 +12,7 @@ import uniffi.seton_mobile.CaptureContextKind as FfiCaptureContextKind
 import uniffi.seton_mobile.DayCount
 import uniffi.seton_mobile.DayNotes
 import uniffi.seton_mobile.EditableTextContext
+import uniffi.seton_mobile.KnownTextContext
 import uniffi.seton_mobile.MobileCoreInterface
 import uniffi.seton_mobile.MobileException
 import uniffi.seton_mobile.NoteDetail as FfiNoteDetail
@@ -21,6 +22,7 @@ import uniffi.seton_mobile.ReviewNotes
 import uniffi.seton_mobile.SaveNoteInput as FfiSaveNoteInput
 import uniffi.seton_mobile.SyncNote
 import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
+import uniffi.seton_mobile.TextContextRelationship
 import uniffi.seton_mobile.WorkspaceBootstrap
 
 class UniFfiCoreBridgeTest {
@@ -106,6 +108,17 @@ class UniFfiCoreBridgeTest {
         )
         assertEquals(UnreviewedNotes(emptyList(), 0), bridge.listUnreviewedNotes(10))
         assertTrue(bridge.listRecentNotes(10).single().reviewed)
+    }
+
+    @Test
+    fun mapsTheTagVocabulary() = runTest {
+        assertEquals(
+            TagVocabulary(
+                tags = listOf(KnownTag("Rust", 3), KnownTag("gpui", 1)),
+                pairs = listOf(TagPair("gpui", "Rust", 1)),
+            ),
+            UniFfiCoreBridge(FakeMobileCore()).tagVocabulary(),
+        )
     }
 
     @Test
@@ -320,7 +333,16 @@ class UniFfiCoreBridgeTest {
             markReviewed: Boolean,
         ): FfiNoteDetail = error("unused")
 
-        override suspend fun bootstrapWorkspace(): WorkspaceBootstrap = error("unused")
+        override suspend fun bootstrapWorkspace(): WorkspaceBootstrap {
+            checkError()
+            return WorkspaceBootstrap(
+                history = emptyList(),
+                knownTextContexts = listOf(KnownTextContext("Rust", "rust", 3), KnownTextContext("gpui", "gpui", 1)),
+                textContextRelationships = listOf(TextContextRelationship("gpui", "Rust", 1)),
+                editableTextContexts = emptyList(),
+                unreviewedCount = 0u,
+            )
+        }
         override suspend fun deleteTextContext(id: String) = error("unused")
         override suspend fun filterNotesByDay(date: String): DayNotes = error("unused")
         override suspend fun filterNotesByTextContexts(labels: List<String>): List<FfiRecentNote> = error("unused")

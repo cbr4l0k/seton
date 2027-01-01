@@ -16,8 +16,11 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -25,10 +28,14 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.core.view.drawToBitmap
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.seton.app.SetonApplication
 import com.seton.app.core.ContextContent
+import com.seton.app.core.SaveNoteInput
 import com.seton.app.ui.SetonTheme
 import java.io.File
+import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -36,6 +43,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /** Writes the images behind `android/docs/quick-capture.png` and `quick-capture-chips.png`. */
+@OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class QuickCaptureScreenshotTest {
@@ -63,6 +71,53 @@ class QuickCaptureScreenshotTest {
     @Test
     @Config(sdk = [36], qualifiers = "w411dp-h731dp-notnight-420dpi")
     fun chipsLight() = captureChips("light")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h731dp-night-420dpi")
+    fun tagsDark() = captureTags("dark")
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w411dp-h731dp-notnight-420dpi")
+    fun tagsLight() = captureTags("light")
+
+    private fun captureTags(theme: String) {
+        val notes = ApplicationProvider.getApplicationContext<SetonApplication>().container.notes
+        runBlocking {
+            listOf(
+                listOf("reading", "philosophy"), listOf("reading", "philosophy"), listOf("reading", "writing"),
+                listOf("walden", "simplicity"), listOf("walden", "simplicity", "nature"), listOf("walking", "nature"),
+                listOf("work"), listOf("work"), listOf("work"), listOf("slow web"),
+            ).forEach { notes.saveNote(SaveNoteInput(body = "Note", contexts = it.map(ContextContent::Tag))) }
+        }
+        compose.setContent {
+            SetonTheme {
+                Box {
+                    Page()
+                    QuickCaptureSheet(
+                        CaptureDraft(items = listOf(CaptureItem.Reference("page", quote))), onSaved = {}, onDismiss = {},
+                    )
+                }
+            }
+        }
+        fun suggestion(text: String) = hasText(text) and hasClickAction() and !hasSetTextAction()
+        fun waitFor(text: String) = compose.waitUntilAtLeastOneExists(suggestion(text), 10_000)
+        fun waitUntilGone(text: String) = compose.waitUntilDoesNotExist(suggestion(text), 10_000)
+
+        waitFor("#work")
+        write("tags-top-$theme")
+
+        compose.onNode(hasSetTextAction()).performTextInput("Deliberately is the word I keep skipping. #wa")
+        waitUntilGone("#work")
+        waitFor("New tag #wa")
+        write("tags-typing-$theme")
+
+        compose.onNode(suggestion("#walden")).performClick()
+        waitFor("#reading")
+        compose.onNode(suggestion("#simplicity")).performClick()
+        waitFor("#nature")
+        compose.waitUntil(10_000) { compose.onAllNodes(suggestion("#simplicity")).fetchSemanticsNodes().size == 1 }
+        write("tags-related-$theme")
+    }
 
     private fun captureChips(theme: String) {
         var items by mutableStateOf<List<CaptureItem>?>(null)

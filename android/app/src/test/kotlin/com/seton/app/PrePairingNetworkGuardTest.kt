@@ -16,6 +16,7 @@ import com.seton.app.core.SetonCoreBridge
 import com.seton.app.core.SetonCoreClient
 import com.seton.app.core.SyncLifecycle
 import com.seton.app.core.SyncState
+import com.seton.app.core.TagVocabulary
 import com.seton.app.core.UnreviewedNotes
 import java.io.File
 import java.io.IOException
@@ -150,6 +151,13 @@ class PrePairingNetworkGuardTest {
             override suspend fun getNote(noteId: String) = emptyNote
             override suspend fun saveNote(input: SaveNoteInput) = emptyNote
             override suspend fun deleteNote(noteId: String) = Unit
+            override suspend fun tagVocabulary() = TagVocabulary()
+            override suspend fun rankTags(
+                query: String,
+                selected: List<String>,
+                vocabulary: TagVocabulary,
+            ) = emptyList<String>()
+            override suspend fun inlineTags(body: String) = emptyList<String>()
             override suspend fun syncState(): SyncState {
                 syncStateChecks++
                 return SyncState.Unpaired

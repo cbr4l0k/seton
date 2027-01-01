@@ -31,6 +31,17 @@ interface SetonCoreBridge {
     /** Leaves a tombstone so the deletion can sync. The ID can't be saved to again. */
     suspend fun deleteNote(noteId: String)
 
+    suspend fun tagVocabulary(): TagVocabulary
+
+    /**
+     * The best few labels for [query], or the most used if it is blank. Leaves out
+     * [selected] and favors tags that often go with them. Doesn't read storage.
+     */
+    suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary): List<String>
+
+    /** The `#tags` written in [body], without the `#`. Doesn't read storage. */
+    suspend fun inlineTags(body: String): List<String>
+
     /** Must answer from local state, without touching the network. */
     suspend fun syncState(): SyncState
 

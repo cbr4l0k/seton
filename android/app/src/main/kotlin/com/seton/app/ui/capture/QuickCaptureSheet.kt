@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -59,10 +60,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.view.HapticFeedbackConstantsCompat
 import androidx.core.view.ViewCompat
 import com.seton.app.R
+import com.seton.app.SetonApplication
+import com.seton.app.core.SetonCoreException
+import com.seton.app.core.TagVocabulary
 import java.util.UUID
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -85,7 +90,9 @@ internal fun QuickCaptureSheet(
 ) {
     // Fixed up front, so saving again after a failure can't create a second note.
     val noteId = rememberSaveable { UUID.randomUUID().toString() }
-    var body by rememberSaveable { mutableStateOf(draft.body) }
+    var note by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(draft.body)) }
+    val body = note.text
+    var tags by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var choices by rememberSaveable { mutableStateOf(emptyMap<String, Boolean>()) }
     // The user's wording of a quote, by item, until they clear it or save.
     var edits by rememberSaveable { mutableStateOf(emptyMap<String, String>()) }
@@ -104,12 +111,34 @@ internal fun QuickCaptureSheet(
     val view = LocalView.current
     val scope = rememberCoroutineScope()
 
+    val notes = (context.applicationContext as SetonApplication).container.notes
+    val vocabulary by produceState<TagVocabulary?>(null) {
+        // Without it, tags can still be typed.
+        value = try { notes.tagVocabulary() } catch (_: SetonCoreException) { TagVocabulary() }
+    }
+    val suggestions by produceState(emptyList<TagSuggestion>(), note.text, note.selection, tags, vocabulary) {
+        val known = vocabulary ?: return@produceState
+        value = try { notes.suggestTags(note, tags, known) } catch (_: SetonCoreException) { emptyList() }
+    }
+    val typing = note.activeTag()
+
+    fun pick(suggestion: TagSuggestion) {
+        // The suggestion can be a keystroke behind, so this goes by what is typed now.
+        val token = note.activeTag()
+        if (token != null && suggestion.inline) {
+            note = note.completeTag(token, suggestion.label)
+            return
+        }
+        if (token != null) note = note.removeTag(token)
+        if (tags.none { it.equals(suggestion.label, ignoreCase = true) }) tags = tags + suggestion.label
+    }
+
     fun save() {
         if (!canSave) return
         saving = true
         failed = false
         scope.launch {
-            val saved = saveCapture(context, noteId, body, kept)
+            val saved = saveCapture(context, noteId, body, kept, tags)
             saving = false
             failed = !saved
             ViewCompat.performHapticFeedback(
@@ -136,7 +165,7 @@ internal fun QuickCaptureSheet(
                 .clearAndSetSemantics {}
                 .clickable(remember { MutableInteractionSource() }, indication = null) {
                     // A stray tap must not throw away writing.
-                    if (!saving && edits.isEmpty() && (body.isBlank() || body == draft.body)) onDismiss()
+                    if (!saving && edits.isEmpty() && tags.isEmpty() && (body.isBlank() || body == draft.body)) onDismiss()
                 }
         )
         Surface(
@@ -159,7 +188,10 @@ internal fun QuickCaptureSheet(
         ) {
             Column {
                 Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                    NoteField(body, onChange = { body = it }, enabled = !saving, noteFocus)
+                    NoteField(note, onChange = { note = it }, enabled = !saving, noteFocus)
+                    if (tags.isNotEmpty()) {
+                        AttachedTags(tags, enabled = !saving, onRemove = { tags = tags - it })
+                    }
                     Column(
                         Modifier.padding(horizontal = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -200,6 +232,10 @@ internal fun QuickCaptureSheet(
                         color = MaterialTheme.colorScheme.error,
                     )
                 }
+                // While a tag is being typed the row stays, so the card doesn't jump between matches.
+                if (suggestions.isNotEmpty() || typing != null) {
+                    TagStrip(suggestions, typing?.query.orEmpty(), enabled = !saving, onPick = ::pick)
+                }
                 Row(
                     Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -214,7 +250,12 @@ internal fun QuickCaptureSheet(
 }
 
 @Composable
-private fun NoteField(text: String, onChange: (String) -> Unit, enabled: Boolean, focus: FocusRequester) {
+private fun NoteField(
+    note: TextFieldValue,
+    onChange: (TextFieldValue) -> Unit,
+    enabled: Boolean,
+    focus: FocusRequester,
+) {
     val keyboard = LocalSoftwareKeyboardController.current
     val window = LocalWindowInfo.current
     LaunchedEffect(Unit) {
@@ -224,7 +265,7 @@ private fun NoteField(text: String, onChange: (String) -> Unit, enabled: Boolean
         keyboard?.show()
     }
     TextField(
-        value = text,
+        value = note,
         onValueChange = onChange,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp).focusRequester(focus),
         // Disabling the field would drop the keyboard and make the card jump.
