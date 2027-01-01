@@ -1,6 +1,7 @@
 package com.seton.app.ui.feed
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
@@ -43,23 +45,31 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.seton.app.R
 import com.seton.app.core.RecentNote
 import com.seton.app.ui.Message
+import com.seton.app.ui.assistant.AssistantCard
+import com.seton.app.ui.assistant.AssistantViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FeedScreen(
     onNewNote: () -> Unit,
     onOpenNote: (String) -> Unit,
+    onOpenSettings: () -> Unit,
     viewModel: FeedViewModel = viewModel(factory = FeedViewModel.Factory),
+    assistant: AssistantViewModel = viewModel(factory = AssistantViewModel.Factory),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val loaded = state as? FeedUiState.Loaded
     val selected by viewModel.filter.collectAsStateWithLifecycle()
+    val showCard by assistant.showCard.collectAsStateWithLifecycle()
+    val assistantActive by assistant.active.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val listStates = FeedFilter.entries.associateWith { rememberLazyListState() }
     val listState = listStates.getValue(loaded?.filter ?: selected)
@@ -67,11 +77,19 @@ fun FeedScreen(
 
     NoticeEffect(viewModel, snackbar)
     LifecycleStartEffect(viewModel) { onStopOrDispose { viewModel.dismissNotice() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { assistant.refresh() }
 
     Scaffold(
         topBar = {
             Column {
-                TopAppBar(title = { Text(stringResource(R.string.notes_title)) })
+                TopAppBar(
+                    title = { Text(stringResource(R.string.notes_title)) },
+                    actions = {
+                        IconButton(onOpenSettings) {
+                            Icon(painterResource(R.drawable.ic_settings), stringResource(R.string.settings_title))
+                        }
+                    },
+                )
                 FilterBar(
                     selected = selected,
                     unreviewedCount = loaded?.unreviewedCount ?: 0,
@@ -97,12 +115,18 @@ fun FeedScreen(
         when (val current = state) {
             FeedUiState.Loading -> Unit
             FeedUiState.Failed -> Message(stringResource(R.string.notes_failed), insets)
-            is FeedUiState.Loaded ->
-                if (current.notes.isEmpty()) {
+            is FeedUiState.Loaded -> {
+                // Wait, so that the card doesn't push down notes already on screen.
+                val cardShown = showCard ?: return@Scaffold
+                val card: (@Composable () -> Unit)? = if (cardShown && current.filter == FeedFilter.Recent) {
+                    { AssistantCard(assistantActive, onDismiss = assistant::dismissCard) }
+                } else null
+                if (current.notes.isEmpty() && card == null) {
                     EmptyFeed(current.filter, insets)
                 } else {
                     NoteList(
                         current.notes,
+                        card,
                         listState,
                         insets,
                         onOpenNote = onOpenNote,
@@ -111,6 +135,7 @@ fun FeedScreen(
                         onNearEnd = viewModel::loadMore,
                     )
                 }
+            }
         }
     }
 }
@@ -191,9 +216,11 @@ private fun EmptyFeed(filter: FeedFilter, insets: PaddingValues) = when (filter)
     )
 }
 
+/** [card], if there is one, comes before the notes and scrolls with them. */
 @Composable
 private fun NoteList(
     notes: List<RecentNote>,
+    card: (@Composable () -> Unit)?,
     listState: LazyListState,
     insets: PaddingValues,
     onOpenNote: (String) -> Unit,
@@ -203,8 +230,9 @@ private fun NoteList(
 ) {
     val now by currentTime(notes)
     // The list holds its place by key, which would leave a new first note out of sight above.
-    LaunchedEffect(notes.first().id) {
-        if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+    LaunchedEffect(notes.firstOrNull()?.id) {
+        val firstNote = if (card == null) 0 else 1
+        if (listState.firstVisibleItemIndex <= firstNote + 1) listState.scrollToItem(0)
     }
     val nearEnd by remember(listState) {
         derivedStateOf {
@@ -227,6 +255,8 @@ private fun NoteList(
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        card?.let { item(key = "card") { Box(Modifier.animateItem()) { it() } } }
+        if (notes.isEmpty()) item(key = "empty") { EmptyFeed(FeedFilter.Recent, PaddingValues()) }
         items(notes, key = { it.id }) { note ->
             SwipeableNoteCard(
                 note,

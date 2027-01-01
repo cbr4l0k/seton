@@ -16,6 +16,8 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![A month shaded by how many notes each day has, with one day's notes below, and a day without notes, in both themes](docs/calendar.png)
 
+![The Digital Assistant card above the notes, then Settings before and after Seton is the assistant, in both themes](docs/assistant-onboarding.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -60,6 +62,17 @@ waits for it only while it is ticked.
 one completes it in the text. Otherwise, or if the tag has a space in it, tapping
 attaches it as a chip. `saveCapture` stores attached and written tags together,
 once each. The vocabulary is read once per sheet, and seton-core ranks it in memory.
+
+## Digital assistant setup
+
+`AssistantCard` sits above the notes in Recent until it is dismissed, and
+`AssistantSetup` is always in Settings. New settings go in `SettingsScreen` as cards.
+
+- **`AssistantStatus` asks whether Seton's voice interaction service is active.** That is
+  what lets it see the screen. Both screens ask again on `ON_RESUME`.
+- **Opening Android's settings tries three screens,** from assistant settings to the main
+  page, since some phones leave out the specific ones.
+- **Dismissing the card is stored in `SharedPreferences`,** not with the notes.
 
 ## Search
 
