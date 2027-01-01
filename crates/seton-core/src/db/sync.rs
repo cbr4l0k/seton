@@ -60,7 +60,7 @@ pub(super) async fn commit_remote(mut tx: Transaction<'_, Sqlite>) -> CoreResult
     Ok(())
 }
 
-fn parse_clock(value: &str) -> CoreResult<(i64, i64)> {
+pub(super) fn parse_clock(value: &str) -> CoreResult<(i64, i64)> {
     let invalid = || CoreError::Invalid("invalid mailbox HLC".into());
     let mut parts = value.split(':');
     let wall = parts.next().ok_or_else(invalid)?;

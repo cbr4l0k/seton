@@ -90,15 +90,21 @@ Clients MUST read and validate `format.json` before mutating an existing mailbox
 ```
 
 Syncable operation kinds (`#92`–`#95`, `#108`):
-- `note_upsert`: Note creation or edit with `note_id`, `body`, ancestor/base revision metadata for three-way merge (`#95`), original `created_at`, `updated_at`, `reviewed_at`, and `last_opened_at`.
+- `note_upsert`: Note creation or edit with `note_id`, `body`, optional `base_body` (the exact previous body on updates, omitted on creation), original `created_at`, `updated_at`, `reviewed_at`, and `last_opened_at`.
 - `note_delete`: Soft-delete tombstone for `note_id` with `deleted_at` (`#92`).
 - `context_upsert` / `context_delete`: Stable-ID capture contexts (`text`, `url` with optional `display_label` and `quote`, `image` referencing `plaintext_sha256`, `blob_id`, `mime_type`, and byte length) (`#92`, `#93`, `#107`).
 - `tag_upsert` / `tag_rename` / `tag_delete`: Shared text context reconciliation events (`#93`).
-- `note_memory_review`: Idempotent recall review event updating `note_memory` (`#94`).
+- `note_memory_review`: Idempotent recall review event updating `note_memory`. Updates include `base_reps`, the count before the action.
 - `note_link_upsert` / `note_link_delete`: Synthesis links (`conflict` / `connection`) (`#94`).
 - `device_control`: Membership/lifecycle events (`device_joined`, `device_revoked`, `key_epoch_rotated`).
 
 Local-only state explicitly **excluded** from log items: FTS5 tables (`notes_fts`), `url_title_jobs`, unsaved drafts (`capture-state.json`), local filesystem paths (`source_path`, `managed_path`), and raw image binaries.
+
+#### Applying note operations
+
+Deduplicate by `op_id` and replay each affected body's history in ascending `(hlc, op_id)` order. Compare the accumulated text and incoming text with the incoming edit's `base_body`. Combine disjoint edits. For an overlap, retain both versions and the base in `note_conflicts` and display the incoming version. Treat differing versions without a known ancestor as conflicts. A note deletion remains terminal.
+
+Contexts and links use the latest operation per stable ID. A missing parent delays materialization until a later batch. Recall events contribute their repetition increments once, with scheduling fields from the latest event. Local history must survive outbox draining. Snapshot compaction must retain enough state to merge late edits and deduplicate covered reviews.
 
 ### 3.3 `acks/<device_id>.enc` (Device Acknowledgement Markers)
 
