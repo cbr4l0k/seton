@@ -76,6 +76,12 @@
     </plurals>
     <string name="tag_delete_failed">This tag couldn’t be deleted. Try again.</string>
     <string name="settings_title">Settings</string>
+    <string name="guide_expanded">Expanded</string>
+    <string name="guide_collapsed">Collapsed</string>
+    <string name="guide_step">%d.</string>
+    <string name="guide_done">Done</string>
+    <string name="app_info_open">Open App info</string>
+    <string name="app_info_failed">App info couldn’t be opened. Hold Seton’s icon on your home screen, then tap App info.</string>
     <string name="assistant_title">Digital assistant</string>
     <string name="assistant_active">Active</string>
     <string name="assistant_inactive">Not active</string>
@@ -99,6 +105,14 @@
     <string name="assistant_steps">In Android’s settings, choose Seton as the default digital assistant app. Leave the options for using text and screenshots on.</string>
     <string name="assistant_without">You don’t need this to use Seton. You can also share links, text and images to it from other apps, or write notes here.</string>
     <string name="assistant_settings_failed">Settings couldn’t be opened. Open your phone’s settings and search for “digital assistant”.</string>
+    <string name="background_guide">Assistant not opening in the background?</string>
+    <string name="background_restricted">Battery: limited by Android</string>
+    <string name="background_unrestricted">Battery: no restrictions</string>
+    <string name="background_body">Some phones, such as Xiaomi with HyperOS or MIUI, freeze Seton seconds after you leave it, and then the assistant can’t open. If yours opens fine, you can skip this.</string>
+    <string name="background_battery">Open App info, tap Battery, then choose “No restrictions”. Some phones call it “Unrestricted”.</string>
+    <string name="background_battery_done">Battery is set to “No restrictions”.</string>
+    <string name="background_autostart">On Xiaomi phones (HyperOS or MIUI), also turn on “Background autostart” in App info.</string>
+    <string name="background_unknown">Seton can’t see whether autostart is on, so check that one yourself.</string>
     <string name="media_title">Media timestamps</string>
     <string name="media_enabled">Enabled</string>
     <string name="media_off">Off</string>
@@ -111,17 +125,12 @@
     <string name="media_enable">Open notification access</string>
     <string name="media_manage">Manage notification access</string>
     <string name="media_guide">Sideloaded APK? How to allow restricted settings</string>
-    <string name="media_guide_expanded">Expanded</string>
-    <string name="media_guide_collapsed">Collapsed</string>
     <string name="media_guide_body">Android 13 and later, including HyperOS, can block notification access for apps installed from an APK file. To unblock it:</string>
-    <string name="media_guide_step">%d.</string>
     <string name="media_guide_try">Open notification access and try to turn on Seton. Android says the setting is restricted.</string>
     <string name="media_guide_allow">Open App info, tap ⋮ in the top corner, then “Allow restricted settings”.</string>
     <string name="media_guide_return">Go back to notification access and turn on Seton.</string>
-    <string name="media_app_info">Open App info</string>
     <string name="media_guide_missing">If the option isn’t there, do step 1 first. Android only adds it after blocking the setting.</string>
     <string name="media_settings_failed">Settings couldn’t be opened. Open your phone’s settings and search for “notification access”.</string>
-    <string name="media_app_info_failed">App info couldn’t be opened. Hold Seton’s icon on your home screen, then tap App info.</string>
     <string name="editor_hint">Start writing</string>
     <string name="editor_load_failed">This note couldn’t be opened. It may have been deleted.</string>
     <string name="editor_save_failed">Your changes couldn’t be saved. Try again.</string>

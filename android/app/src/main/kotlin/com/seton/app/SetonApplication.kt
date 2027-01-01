@@ -6,7 +6,9 @@ import android.content.pm.ApplicationInfo
 import android.os.StrictMode
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.seton.app.capture.assist.AssistantStatus
+import com.seton.app.capture.assist.BatteryOptimizationStatus
 import com.seton.app.capture.assist.SystemAssistantStatus
+import com.seton.app.capture.assist.SystemBatteryOptimizationStatus
 import com.seton.app.capture.media.MediaSessionStatus
 import com.seton.app.capture.media.SystemMediaSessionStatus
 import com.seton.app.core.NoteRepository
@@ -43,6 +45,7 @@ class AppContainer(
     context: Context,
     bridgeFactory: SetonCoreBridge.Factory = UniFfiCoreBridge,
     val assistantStatus: AssistantStatus = SystemAssistantStatus(context),
+    val batteryOptimizationStatus: BatteryOptimizationStatus = SystemBatteryOptimizationStatus(context),
     val mediaSessionStatus: MediaSessionStatus = SystemMediaSessionStatus(context),
 ) {
     val core = SetonCoreClient(bridgeFactory) { context.filesDir }

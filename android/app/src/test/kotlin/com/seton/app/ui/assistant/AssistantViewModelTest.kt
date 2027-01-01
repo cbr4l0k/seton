@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 class AssistantViewModelTest {
     private val dispatcher = StandardTestDispatcher()
     private var systemActive = false
+    private var systemUnrestricted = false
 
     @Before fun setUp() = Dispatchers.setMain(dispatcher)
 
@@ -32,6 +33,7 @@ class AssistantViewModelTest {
     // A new store each time, as after the app restarts.
     private fun open() = AssistantViewModel(
         { systemActive },
+        { systemUnrestricted },
         AssistantOnboarding(ApplicationProvider.getApplicationContext<Context>()),
         dispatcher,
     )
@@ -49,6 +51,22 @@ class AssistantViewModelTest {
         systemActive = false
         model.refresh()
         assertFalse(model.active.value)
+    }
+
+    @Test
+    fun refreshFollowsTheBatterySettingBothWays() = runTest(dispatcher) {
+        val model = open()
+        assertFalse(model.batteryUnrestricted.value)
+
+        systemUnrestricted = true
+        assertFalse(model.batteryUnrestricted.value)
+        model.refresh()
+        assertTrue(model.batteryUnrestricted.value)
+        assertFalse(model.active.value)
+
+        systemUnrestricted = false
+        model.refresh()
+        assertFalse(model.batteryUnrestricted.value)
     }
 
     @Test
