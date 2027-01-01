@@ -10,7 +10,8 @@ import java.util.UUID
 
 /**
  * Stand-in until #62 links the real core. It follows seton-core's rules for
- * soft deletes and stable context IDs (#92), has no search, and is never paired.
+ * soft deletes and stable context IDs (#92), scans every note to search, and is
+ * never paired.
  *
  * It keeps its own file: seton-core must find `seton.sqlite` absent or created
  * by its own migrations. #62 can delete this class and [FILE_NAME] together.
@@ -89,6 +90,35 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
                 arrayOf<Any>(now, noteId),
             )
         }
+    }
+
+    override suspend fun searchNotes(query: String, tags: List<String>): List<NoteSearchResult> = guarded {
+        val words = SearchWords(query)
+        val wanted = tags.map { it.trim().lowercase() }
+        // As in seton-core, a query of only symbols or emoji finds nothing.
+        if (if (query.isBlank()) wanted.isEmpty() else words.isEmpty) return@guarded emptyList()
+        db.rawQuery("SELECT id FROM notes WHERE deleted_at IS NULL ORDER BY updated_at DESC, id", null)
+            .mapRows { getString(0) }
+            .mapNotNull { id ->
+                val note = load(id)
+                val labels = note.contexts.mapNotNull { (it.content as? ContextContent.Tag)?.label }
+                val quotes = note.contexts.quotes()
+                val sources = note.contexts.mapNotNull { it.content.sourceText() }
+                val matches = words.allIn(labels + quotes + sources + note.body) &&
+                    labels.map { it.lowercase() }.containsAll(wanted)
+                if (!matches) return@mapNotNull null
+                NoteSearchResult(
+                    id = id,
+                    preview = if (words.isEmpty) HighlightedText(previewOf(note.body)) else words.snippet(note.body),
+                    updatedAt = note.updatedAt,
+                    tags = labels.map(words::highlight),
+                    quote = quotes.map(words::snippet).find { it.highlights.isNotEmpty() },
+                    source = sources.map(words::highlight).find { it.highlights.isNotEmpty() },
+                    reviewed = note.reviewedAt != null,
+                    contextKinds = note.contexts.kinds(),
+                )
+            }
+            .take(SEARCH_LIMIT)
     }
 
     override suspend fun tagVocabulary(): TagVocabulary = guarded {
@@ -274,7 +304,16 @@ class LocalCoreBridge private constructor(private val db: SQLiteDatabase) : Seto
 
         private fun List<ContextContent>.untagged() = filter { it !is ContextContent.Tag }
 
+        private fun ContextContent.sourceText(): String? = when (this) {
+            is ContextContent.Url -> displayLabel ?: url
+            is ContextContent.Source -> listOfNotNull(label, mediaArtist, uri).joinToString(" ").ifEmpty { null }
+            else -> null
+        }
+
         private const val PREVIEW_LENGTH = 80
+
+        /** `DEFAULT_SEARCH_LIMIT` in seton-core. */
+        private const val SEARCH_LIMIT = 24
 
         private fun previewOf(body: String): String =
             if (body.codePointCount(0, body.length) <= PREVIEW_LENGTH) {

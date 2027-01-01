@@ -30,10 +30,11 @@ import com.seton.app.R
 import com.seton.app.SetonApplication
 import com.seton.app.ui.editor.EditorScreen
 import com.seton.app.ui.feed.FeedScreen
+import com.seton.app.ui.search.SearchScreen
 
 /**
  * The screens in the navigation bar. To add one, add an entry here and a
- * `composable` for its route in [SetonApp]. The bar shows once there are two.
+ * `composable` for its route in [SetonApp].
  */
 internal enum class TopLevel(
     val route: String,
@@ -41,6 +42,7 @@ internal enum class TopLevel(
     @param:DrawableRes val icon: Int,
 ) {
     Notes("notes", R.string.notes_title, R.drawable.ic_notes),
+    Search("search", R.string.search_title, R.drawable.ic_search),
 }
 
 private const val EDITOR = "editor"
@@ -48,15 +50,20 @@ private const val EDITOR = "editor"
 /** Editor argument. Absent for a new note. */
 internal const val NOTE_ID = "noteId"
 
+private const val EDITOR_ROUTE = "$EDITOR?$NOTE_ID={$NOTE_ID}"
+
 @Composable
 fun SetonApp() {
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
+    val openNote = { id: String ->
+        navController.navigate("$EDITOR?$NOTE_ID=$id") { launchSingleTop = true }
+    }
     val current = TopLevel.entries.find { it.route == entry?.destination?.route }
 
     Scaffold(
         bottomBar = {
-            if (current != null && TopLevel.entries.size > 1) {
+            if (current != null) {
                 TopLevelBar(current) { selected ->
                     navController.navigate(selected.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
@@ -77,20 +84,20 @@ fun SetonApp() {
             composable(TopLevel.Notes.route) {
                 FeedScreen(
                     onNewNote = dropUnlessResumed { navController.navigate(EDITOR) },
-                    onOpenNote = {
-                        navController.navigate("$EDITOR?$NOTE_ID=$it") { launchSingleTop = true }
-                    },
+                    onOpenNote = openNote,
                 )
             }
+            composable(TopLevel.Search.route) { SearchScreen(onOpenNote = openNote) }
             composable(
-                "$EDITOR?$NOTE_ID={$NOTE_ID}",
+                EDITOR_ROUTE,
                 arguments = listOf(navArgument(NOTE_ID) {
                     type = NavType.StringType
                     nullable = true
                 }),
             ) {
                 EditorScreen(
-                    onClose = { navController.popBackStack(TopLevel.Notes.route, inclusive = false) }
+                    // Back to where the note was opened from. Naming the route makes a second call harmless.
+                    onClose = { navController.popBackStack(EDITOR_ROUTE, inclusive = true) }
                 )
             }
         }

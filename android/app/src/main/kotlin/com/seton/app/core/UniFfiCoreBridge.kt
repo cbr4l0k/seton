@@ -8,11 +8,13 @@ import java.util.concurrent.ConcurrentHashMap
 import uniffi.seton_mobile.CaptureContext as FfiCaptureContext
 import uniffi.seton_mobile.CaptureContextInput as FfiCaptureContextInput
 import uniffi.seton_mobile.CaptureContextKind as FfiCaptureContextKind
+import uniffi.seton_mobile.HighlightedText as FfiHighlightedText
 import uniffi.seton_mobile.KnownTextContext
 import uniffi.seton_mobile.MobileCore
 import uniffi.seton_mobile.MobileCoreInterface
 import uniffi.seton_mobile.MobileException
 import uniffi.seton_mobile.NoteDetail as FfiNoteDetail
+import uniffi.seton_mobile.NoteSearchResult as FfiNoteSearchResult
 import uniffi.seton_mobile.RecentNote as FfiRecentNote
 import uniffi.seton_mobile.SaveNoteInput as FfiSaveNoteInput
 import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
@@ -26,10 +28,10 @@ import uniffi.seton_mobile.rankTextContextSuggestions
 class UniFfiCoreBridge internal constructor(
     private val mobile: MobileCoreInterface,
 ) : SetonCoreBridge {
-    private class CachedKinds(val updatedAt: String, val kinds: Set<ContextKind>)
+    private class CachedContexts(val updatedAt: String, val kinds: Set<ContextKind>, val quotes: List<String>)
 
     /** By note ID. The core's lists leave contexts out, so each note version is read once. */
-    private val contextKinds = ConcurrentHashMap<String, CachedKinds>()
+    private val cachedContexts = ConcurrentHashMap<String, CachedContexts>()
 
     override suspend fun listRecentNotes(limit: Int): List<RecentNote> = guarded {
         if (limit < 0) throw SetonCoreException.Invalid("limit must be non-negative")
@@ -62,6 +64,24 @@ class UniFfiCoreBridge internal constructor(
 
     override suspend fun deleteNote(noteId: String) = guarded {
         mobile.deleteNote(noteId)
+    }
+
+    override suspend fun searchNotes(query: String, tags: List<String>): List<NoteSearchResult> = guarded {
+        if (query.isBlank()) {
+            // The core answers an empty list for no tags at all.
+            return@guarded mobile.filterNotesByTextContexts(tags).map { toRecentNote(it).toSearchResult() }
+        }
+        val words = SearchWords(query)
+        if (words.isEmpty) return@guarded emptyList()
+        var found = mobile.searchNotes(query)
+        // The core returns only its best few matches. If that may have cut off notes
+        // with these tags, search for the tags too, but don't highlight them.
+        val cut = tags.isNotEmpty() && found.size >= SEARCH_LIMIT
+        if (cut) found = mobile.searchNotes("$query ${tags.joinToString(" ")}")
+        val wanted = tags.map { it.trim().lowercase() }
+        found
+            .filter { note -> note.textContextLabels.map { it.lowercase() }.containsAll(wanted) }
+            .map { toSearchResult(it, words, onlyWords = cut) }
     }
 
     override suspend fun tagVocabulary(): TagVocabulary = guarded {
@@ -114,18 +134,55 @@ class UniFfiCoreBridge internal constructor(
         updatedAt = parseTimestamp(note.updatedAt),
         tags = note.textContextLabels,
         reviewed = note.reviewed,
-        contextKinds = contextKindsOf(note),
+        contextKinds = contextsOf(note.id, note.updatedAt).kinds,
     )
 
-    private suspend fun contextKindsOf(note: FfiRecentNote): Set<ContextKind> {
-        contextKinds[note.id]?.let { if (it.updatedAt == note.updatedAt) return it.kinds }
-        val kinds = try {
-            mobile.getNote(note.id).captureContexts.map(::toCaptureContext).kinds()
-        } catch (_: MobileException.NotFound) {
-            return emptySet() // Deleted since it was listed.
+    private fun RecentNote.toSearchResult() = NoteSearchResult(
+        id = id,
+        preview = HighlightedText(preview),
+        updatedAt = updatedAt,
+        tags = tags.map(::HighlightedText),
+        reviewed = reviewed,
+        contextKinds = contextKinds,
+    )
+
+    private suspend fun toSearchResult(
+        note: FfiNoteSearchResult,
+        words: SearchWords,
+        onlyWords: Boolean,
+    ): NoteSearchResult {
+        fun convert(text: FfiHighlightedText) = toHighlightedText(text).let { converted ->
+            if (!onlyWords) return@let converted
+            converted.copy(highlights = converted.highlights.filter { words.matches(converted.text.substring(it)) })
         }
-        contextKinds[note.id] = CachedKinds(note.updatedAt, kinds)
-        return kinds
+        val contexts = contextsOf(note.id, note.updatedAt)
+        // The core counts links and sources among the matched tags, and leaves out quotes.
+        val matched = note.matchedTags.map(::convert)
+        val labels = note.textContextLabels
+        return NoteSearchResult(
+            id = note.id,
+            preview = convert(note.preview),
+            updatedAt = parseTimestamp(note.updatedAt),
+            tags = labels.map { label ->
+                matched.find { it.text.equals(label, ignoreCase = true) } ?: HighlightedText(label)
+            },
+            quote = contexts.quotes.map(words::snippet).find { it.highlights.isNotEmpty() },
+            source = matched.find { match ->
+                match.highlights.isNotEmpty() && labels.none { it.equals(match.text, ignoreCase = true) }
+            },
+            reviewed = note.reviewed,
+            contextKinds = contexts.kinds,
+        )
+    }
+
+    private suspend fun contextsOf(noteId: String, updatedAt: String): CachedContexts {
+        cachedContexts[noteId]?.let { if (it.updatedAt == updatedAt) return it }
+        val contexts = try {
+            mobile.getNote(noteId).captureContexts.map(::toCaptureContext)
+        } catch (_: MobileException.NotFound) {
+            return CachedContexts(updatedAt, emptySet(), emptyList()) // Deleted since it was listed.
+        }
+        return CachedContexts(updatedAt, contexts.kinds(), contexts.quotes()).also { cachedContexts[noteId] = it }
     }
 
     companion object : SetonCoreBridge.Factory {
@@ -133,6 +190,17 @@ class UniFfiCoreBridge internal constructor(
             filesDir.mkdirs()
             UniFfiCoreBridge(MobileCore.startWithPaths(filesDir.absolutePath))
         }
+
+        /** `DEFAULT_SEARCH_LIMIT` in seton-core. */
+        private const val SEARCH_LIMIT = 24
+
+        /** seton-mobile already converts the core's UTF-8 offsets to UTF-16. Any that don't fit are cut. */
+        private fun toHighlightedText(value: FfiHighlightedText) = HighlightedText(
+            value.text,
+            value.highlights
+                .map { it.start.coerceAtLeast(0) until it.endExclusive.coerceAtMost(value.text.length) }
+                .filterNot { it.isEmpty() },
+        )
 
         private fun toNoteDetail(note: FfiNoteDetail): NoteDetail = NoteDetail(
             id = note.id,

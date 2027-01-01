@@ -34,6 +34,8 @@ class SetonCoreClientTest {
         override suspend fun getNote(noteId: String) = note.also { record("get") }
         override suspend fun saveNote(input: SaveNoteInput) = note.also { record("save") }
         override suspend fun deleteNote(noteId: String) = record("delete")
+        override suspend fun searchNotes(query: String, tags: List<String>) =
+            emptyList<NoteSearchResult>().also { record("search") }
         override suspend fun tagVocabulary() = TagVocabulary().also { record("vocabulary") }
         override suspend fun rankTags(query: String, selected: List<String>, vocabulary: TagVocabulary) =
             emptyList<String>().also { record("rank") }
@@ -57,6 +59,7 @@ class SetonCoreClientTest {
         client.getNote("id")
         client.saveNote(SaveNoteInput(body = "body"))
         client.deleteNote("id")
+        client.searchNotes("body")
         client.tagVocabulary()
         client.rankTags("", emptyList(), TagVocabulary())
         client.inlineTags("body")
@@ -64,7 +67,7 @@ class SetonCoreClientTest {
         assertEquals(
             listOf(
                 "filesDir", "open", "list", "listUnreviewed", "review", "get", "save", "delete",
-                "vocabulary", "rank", "inline", "shutdown",
+                "search", "vocabulary", "rank", "inline", "shutdown",
             ),
             calls,
         )

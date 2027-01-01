@@ -10,6 +10,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.seton.app.core.ContextContent
 import com.seton.app.core.NoteDetail
+import com.seton.app.core.NoteSearchResult
 import com.seton.app.core.RecentNote
 import com.seton.app.core.SaveNoteInput
 import com.seton.app.core.SetonCoreBridge
@@ -151,6 +152,7 @@ class PrePairingNetworkGuardTest {
             override suspend fun getNote(noteId: String) = emptyNote
             override suspend fun saveNote(input: SaveNoteInput) = emptyNote
             override suspend fun deleteNote(noteId: String) = Unit
+            override suspend fun searchNotes(query: String, tags: List<String>) = emptyList<NoteSearchResult>()
             override suspend fun tagVocabulary() = TagVocabulary()
             override suspend fun rankTags(
                 query: String,

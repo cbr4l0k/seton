@@ -26,6 +26,16 @@
     <string name="context_media">Has media</string>
     <string name="notes_failed">Your notes couldn’t be opened. Close Seton and open it again.</string>
     <string name="note_without_text">No text</string>
+    <string name="search_title">Search</string>
+    <string name="search_hint">Search notes</string>
+    <string name="search_clear">Clear search</string>
+    <string name="search_idle_title">Find a note</string>
+    <string name="search_idle_body">Type a word from a note, a quote, a link or a tag.</string>
+    <string name="search_empty_title">No matches</string>
+    <string name="search_empty_body">Try fewer words, or only the start of one.</string>
+    <string name="search_empty_tags_body">Try fewer words, or take off a tag.</string>
+    <string name="search_in_quote">Found in a quote</string>
+    <string name="search_in_source">Found in a source</string>
     <string name="editor_hint">Start writing</string>
     <string name="editor_load_failed">This note couldn’t be opened. It may have been deleted.</string>
     <string name="editor_save_failed">Your changes couldn’t be saved. Try again.</string>
