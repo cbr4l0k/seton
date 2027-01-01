@@ -630,6 +630,11 @@ dependencies {
     implementation(libs.jna) { artifact { type = "aar" } }
     // 100% FOSS offline OCR (Apache 2.0, wraps Tesseract + Leptonica; no Google ML Kit).
     implementation(libs.tesseract4android)
+    // Parses Markdown for read mode (BSD-2-Clause, plain Java).
+    implementation(libs.commonmark)
+    implementation(libs.commonmark.autolink)
+    implementation(libs.commonmark.strikethrough)
+    implementation(libs.commonmark.task.list.items)
 
     debugImplementation(libs.compose.ui.test.manifest)
     testImplementation(platform(libs.compose.bom))

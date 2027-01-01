@@ -219,7 +219,7 @@ private fun TagChip(label: String) {
 
 /** "5 min. ago" within the week, then the date. */
 @Composable
-private fun relativeTime(time: Instant, now: Instant): String {
+internal fun relativeTime(time: Instant, now: Instant): String {
     val age = now.toEpochMilli() - time.toEpochMilli()
     if (age < DateUtils.MINUTE_IN_MILLIS) return stringResource(R.string.just_now)
     return DateUtils.getRelativeTimeSpanString(

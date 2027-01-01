@@ -28,6 +28,7 @@ import androidx.navigation.navArgument
 import com.seton.app.AppContainer
 import com.seton.app.R
 import com.seton.app.SetonApplication
+import com.seton.app.ui.editor.EditorScreen
 import com.seton.app.ui.feed.FeedScreen
 
 /**

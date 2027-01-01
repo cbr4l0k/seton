@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
@@ -48,12 +49,10 @@ class AppTest {
         // Reopen the core from disk, as a new process would.
         runBlocking { app.container.core.shutdown() }
         compose.onNodeWithText("Buy film for the weekend").performClick()
-        compose.waitUntilExactlyOneExists(
-            hasSetTextAction() and hasText("Buy film for the weekend"), TIMEOUT
-        )
-        screenshot("editor")
+        compose.waitUntilExactlyOneExists(hasContentDescription("Edit"), TIMEOUT)
+        compose.onNodeWithText("Buy film for the weekend").assertExists()
 
-        compose.onNodeWithText("Delete").performClick()
+        compose.onNodeWithContentDescription("Delete").performClick()
         compose.onNode(hasText("Delete") and hasAnyAncestor(isDialog())).performClick()
         compose.waitUntilExactlyOneExists(hasText("No notes yet"), TIMEOUT)
     }
