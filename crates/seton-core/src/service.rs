@@ -218,6 +218,48 @@ impl Core {
             .await
     }
 
+    pub async fn get_tag_for_sync(&self, id: String) -> CoreResult<Option<crate::SyncTag>> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.get_tag_for_sync(&id).await })
+            .await
+    }
+
+    pub async fn list_tags_for_sync(&self) -> CoreResult<Vec<crate::SyncTag>> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.list_tags_for_sync().await })
+            .await
+    }
+
+    pub async fn apply_remote_tag_upsert(
+        &self,
+        tag: crate::SyncTag,
+    ) -> CoreResult<crate::TagReconcileOutcome> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.apply_remote_tag_upsert(&tag).await })
+            .await
+    }
+
+    pub async fn apply_remote_tag_delete(
+        &self,
+        delete: crate::SyncTagDelete,
+    ) -> CoreResult<crate::TagReconcileOutcome> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.apply_remote_tag_delete(&delete).await })
+            .await
+    }
+
+    pub async fn resolve_canonical_tag_id(&self, id: String) -> CoreResult<String> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.resolve_canonical_tag_id(&id).await })
+            .await
+    }
+
+    pub async fn migrate_legacy_managed_images(&self) -> CoreResult<crate::ImageMigrationReport> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.migrate_legacy_managed_images().await })
+            .await
+    }
+
     pub async fn bootstrap_workspace(&self) -> CoreResult<WorkspaceBootstrap> {
         let repo = self.inner.repository.clone();
         self.run_on_tokio(async move {

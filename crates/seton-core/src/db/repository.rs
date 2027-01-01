@@ -78,6 +78,54 @@ pub struct SyncNote {
     pub deleted_at: Option<String>,
 }
 
+/// Replicated shared tag (`text_contexts`) state for sync (`#93`).
+#[derive(Clone, Debug, PartialEq, Eq, sqlx::FromRow, serde::Serialize, serde::Deserialize)]
+pub struct SyncTag {
+    pub id: String,
+    pub label: String,
+    pub normalized_label: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub updated_by_device_id: String,
+}
+
+/// Remote tag deletion event (`tag_delete` in docs/sync-mailbox-spec.md §3.2).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SyncTagDelete {
+    pub id: String,
+    pub deleted_at: String,
+    pub device_id: String,
+}
+
+/// Outcome of applying a remote tag upsert, rename, or delete.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TagReconcileOutcome {
+    /// Tag was inserted or updated in place under its own ID.
+    Applied { canonical_id: String, label: String },
+    /// Two tags shared the same `normalized_label` and converged deterministically
+    /// onto `canonical_id` (`merged_from_id` was remapped).
+    Merged {
+        canonical_id: String,
+        merged_from_id: String,
+        label: String,
+    },
+    /// Tag was deleted and detached from all notes.
+    Deleted { id: String },
+    /// Incoming operation lost the deterministic tie-breaker.
+    Ignored,
+}
+
+/// Result of migrating legacy UUID-named managed images to content-hashed storage.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageMigrationReport {
+    /// Legacy rows updated with `image_sha256` and content-hashed `managed_path`.
+    pub migrated: usize,
+    /// Legacy rows that deduplicated onto an already-present content-hashed file.
+    pub deduplicated: usize,
+    /// Legacy rows whose file was missing or outside managed storage (left untouched).
+    pub skipped_missing: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProcessedUrlTitleJob {
     pub url: String,
@@ -115,6 +163,13 @@ impl NoteRepository {
 
     pub fn paths(&self) -> &AppPaths {
         &self.paths
+    }
+
+    /// Migrates any legacy managed images (rows with `managed_path` but NULL `image_sha256`)
+    /// to content-hashed storage (`<images_dir>/<sha256>.<ext>`), deduplicating identical bytes
+    /// and cleaning up unreferenced legacy files. Safe and idempotent to call multiple times.
+    pub async fn migrate_legacy_managed_images(&self) -> CoreResult<ImageMigrationReport> {
+        migrate_legacy_managed_images_on_pool(&self.pool, &self.paths).await
     }
 
     async fn begin_immediate(&self) -> CoreResult<sqlx::Transaction<'static, Sqlite>> {
@@ -331,8 +386,8 @@ impl NoteRepository {
             }
             sqlx::query(
                 "INSERT INTO capture_contexts (
-                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, quote, source_label, source_uri, media_artist, media_position_ms, created_at, updated_at, sort_order
-                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    id, note_id, context_type, text_context_id, text_value, url_value, url_label, url_title_status, url_title_error, url_title_fetched_at, source_path, managed_path, image_sha256, quote, source_label, source_uri, media_artist, media_position_ms, created_at, updated_at, sort_order
+                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&persisted.id)
             .bind(&persisted.note_id)
@@ -346,6 +401,7 @@ impl NoteRepository {
             .bind(persisted.url_title_fetched_at.as_deref())
             .bind(persisted.source_path.as_deref())
             .bind(persisted.managed_path.as_deref())
+            .bind(persisted.image_sha256.as_deref())
             .bind(persisted.quote.as_deref())
             .bind(persisted.display_label.as_deref().filter(|_| persisted.kind == CaptureContextKind::Source))
             .bind(&persisted.source_uri)
@@ -1538,6 +1594,396 @@ impl NoteRepository {
         Ok(())
     }
 
+    /// Reads a live shared tag (`text_contexts`) for sync export/inspection.
+    pub async fn get_tag_for_sync(&self, id: &str) -> CoreResult<Option<SyncTag>> {
+        Ok(sqlx::query_as(
+            "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+             FROM text_contexts WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Lists all live shared tags ordered deterministically by ID.
+    pub async fn list_tags_for_sync(&self) -> CoreResult<Vec<SyncTag>> {
+        Ok(sqlx::query_as(
+            "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+             FROM text_contexts ORDER BY id ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// Resolves a possibly-merged tag ID through `text_context_aliases` to its
+    /// current canonical `text_contexts.id`.
+    pub async fn resolve_canonical_tag_id(&self, id: &str) -> CoreResult<String> {
+        let canonical: Option<String> = sqlx::query_scalar(
+            "SELECT canonical_id FROM text_context_aliases WHERE alias_id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(canonical.unwrap_or_else(|| id.to_string()))
+    }
+
+    /// Applies a remote `tag_upsert` or `tag_rename` using deterministic
+    /// reconciliation rules (`#93`):
+    ///
+    /// - **Concurrent creation** (two distinct IDs with the same `normalized_label`):
+    ///   converges to canonical ID `min((created_at, id))` and LWW label
+    ///   `max((updated_at, updated_by_device_id, label, id))`, remapping all
+    ///   `capture_contexts.text_context_id` references (deduplicated per note)
+    ///   and recording an alias in `text_context_aliases`.
+    /// - **Concurrent rename** (same ID, different labels): LWW on
+    ///   `(updated_at, updated_by_device_id)` with lexicographical label tie-break.
+    ///   If the winning label collides with another live tag's `normalized_label`,
+    ///   both tags merge deterministically without unique-index violations.
+    /// - **Rename/upsert vs delete**: compared by `(timestamp, device_id)`;
+    ///   delete wins on greater-or-equal revision, while a strictly newer rename
+    ///   or upsert resurrects the tag.
+    pub async fn apply_remote_tag_upsert(
+        &self,
+        incoming: &SyncTag,
+    ) -> CoreResult<TagReconcileOutcome> {
+        let label = incoming.label.trim();
+        if label.is_empty() {
+            return Err(CoreError::Invalid(
+                "text context label cannot be empty".into(),
+            ));
+        }
+        let normalized_label = label.to_lowercase();
+        let incoming = SyncTag {
+            id: incoming.id.clone(),
+            label: label.to_string(),
+            normalized_label: normalized_label.clone(),
+            created_at: incoming.created_at.clone(),
+            updated_at: incoming.updated_at.clone(),
+            updated_by_device_id: incoming.updated_by_device_id.clone(),
+        };
+
+        let mut tx = self.begin_immediate().await?;
+
+        // 1. Check tombstone: delete wins on equal or newer (timestamp, device_id).
+        let tombstone: Option<(String, String)> = sqlx::query_as(
+            "SELECT deleted_at, deleted_by_device_id
+             FROM sync_tombstones
+             WHERE entity_type = 'text_context' AND entity_id = ?",
+        )
+        .bind(&incoming.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some((deleted_at, deleted_by_device_id)) = tombstone {
+            let cmp = cmp_tag_revision(
+                (&incoming.updated_at, &incoming.updated_by_device_id),
+                (&deleted_at, &deleted_by_device_id),
+            );
+            if cmp != std::cmp::Ordering::Greater {
+                tx.commit().await?;
+                return Ok(TagReconcileOutcome::Ignored);
+            }
+            sqlx::query(
+                "DELETE FROM sync_tombstones
+                 WHERE entity_type = 'text_context' AND entity_id = ?",
+            )
+            .bind(&incoming.id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // 2. Check whether `incoming.id` is already a live tag.
+        let current: Option<SyncTag> = sqlx::query_as(
+            "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+             FROM text_contexts WHERE id = ?",
+        )
+        .bind(&incoming.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(current) = current {
+            let rev_cmp = cmp_tag_revision(
+                (&incoming.updated_at, &incoming.updated_by_device_id),
+                (&current.updated_at, &current.updated_by_device_id),
+            );
+            let incoming_wins = match rev_cmp {
+                std::cmp::Ordering::Greater => true,
+                std::cmp::Ordering::Less => false,
+                std::cmp::Ordering::Equal => {
+                    (incoming.normalized_label.as_str(), incoming.label.as_str())
+                        > (current.normalized_label.as_str(), current.label.as_str())
+                }
+            };
+
+            if !incoming_wins {
+                // Still tighten created_at to min(current, incoming) for convergence.
+                let min_created = min_timestamp(&current.created_at, &incoming.created_at);
+                if min_created != current.created_at {
+                    sqlx::query("UPDATE text_contexts SET created_at = ? WHERE id = ?")
+                        .bind(min_created)
+                        .bind(&current.id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+                tx.commit().await?;
+                return Ok(TagReconcileOutcome::Ignored);
+            }
+
+            let updated_current = SyncTag {
+                id: current.id.clone(),
+                label: incoming.label.clone(),
+                normalized_label: incoming.normalized_label.clone(),
+                created_at: min_timestamp(&current.created_at, &incoming.created_at).to_string(),
+                updated_at: incoming.updated_at.clone(),
+                updated_by_device_id: incoming.updated_by_device_id.clone(),
+            };
+
+            // Check if another live tag already owns `normalized_label`.
+            let colliding: Option<SyncTag> = sqlx::query_as(
+                "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+                 FROM text_contexts WHERE normalized_label = ? AND id != ?",
+            )
+            .bind(&updated_current.normalized_label)
+            .bind(&updated_current.id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some(other) = colliding {
+                let outcome = merge_two_live_tags(&mut tx, &updated_current, &other).await?;
+                tx.commit().await?;
+                return Ok(outcome);
+            }
+
+            sqlx::query(
+                "UPDATE text_contexts
+                 SET label = ?, normalized_label = ?, created_at = ?, updated_at = ?, updated_by_device_id = ?
+                 WHERE id = ?",
+            )
+            .bind(&updated_current.label)
+            .bind(&updated_current.normalized_label)
+            .bind(&updated_current.created_at)
+            .bind(&updated_current.updated_at)
+            .bind(&updated_current.updated_by_device_id)
+            .bind(&updated_current.id)
+            .execute(&mut *tx)
+            .await?;
+
+            rebuild_search_for_tag(&mut tx, &updated_current.id).await?;
+            tx.commit().await?;
+            return Ok(TagReconcileOutcome::Applied {
+                canonical_id: updated_current.id,
+                label: updated_current.label,
+            });
+        }
+
+        // 3. `incoming.id` is not live. If it was previously aliased, check whether
+        //    the incoming label still matches the canonical tag or diverged via rename.
+        let existing_alias: Option<String> = sqlx::query_scalar(
+            "SELECT canonical_id FROM text_context_aliases WHERE alias_id = ?",
+        )
+        .bind(&incoming.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(canonical_id) = existing_alias {
+            let canonical: Option<SyncTag> = sqlx::query_as(
+                "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+                 FROM text_contexts WHERE id = ?",
+            )
+            .bind(&canonical_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+
+            if let Some(canonical) = canonical {
+                if canonical.normalized_label == incoming.normalized_label {
+                    let (win_label, win_updated_at, win_dev) =
+                        pick_lww_tag_label(&canonical, &incoming);
+                    let min_created = min_timestamp(&canonical.created_at, &incoming.created_at);
+                    let changed = win_label != canonical.label
+                        || min_created != canonical.created_at
+                        || win_updated_at != canonical.updated_at
+                        || win_dev != canonical.updated_by_device_id;
+                    if changed {
+                        sqlx::query(
+                            "UPDATE text_contexts
+                             SET label = ?, created_at = ?, updated_at = ?, updated_by_device_id = ?
+                             WHERE id = ?",
+                        )
+                        .bind(win_label)
+                        .bind(min_created)
+                        .bind(win_updated_at)
+                        .bind(win_dev)
+                        .bind(&canonical.id)
+                        .execute(&mut *tx)
+                        .await?;
+                        rebuild_search_for_tag(&mut tx, &canonical.id).await?;
+                        let label = win_label.to_string();
+                        tx.commit().await?;
+                        return Ok(TagReconcileOutcome::Applied {
+                            canonical_id: canonical.id,
+                            label,
+                        });
+                    }
+                    tx.commit().await?;
+                    return Ok(TagReconcileOutcome::Ignored);
+                } else {
+                    // The aliased tag was independently renamed to a different label.
+                    sqlx::query("DELETE FROM text_context_aliases WHERE alias_id = ?")
+                        .bind(&incoming.id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+        }
+
+        // 4. Check for concurrent creation collision on `normalized_label`.
+        let existing_by_label: Option<SyncTag> = sqlx::query_as(
+            "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+             FROM text_contexts WHERE normalized_label = ?",
+        )
+        .bind(&incoming.normalized_label)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(existing) = existing_by_label {
+            let outcome = merge_incoming_into_existing(&mut tx, &incoming, &existing).await?;
+            tx.commit().await?;
+            return Ok(outcome);
+        }
+
+        // 5. Fresh insert with no conflict.
+        sqlx::query(
+            "INSERT INTO text_contexts
+                (id, label, normalized_label, created_at, updated_at, updated_by_device_id)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&incoming.id)
+        .bind(&incoming.label)
+        .bind(&incoming.normalized_label)
+        .bind(&incoming.created_at)
+        .bind(&incoming.updated_at)
+        .bind(&incoming.updated_by_device_id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(TagReconcileOutcome::Applied {
+            canonical_id: incoming.id,
+            label: incoming.label,
+        })
+    }
+
+    /// Applies a remote `tag_delete` using deterministic reconciliation rules (`#93`).
+    ///
+    /// Delete wins against a concurrent rename/upsert iff
+    /// `(delete.deleted_at, delete.device_id) >= (tag.updated_at, tag.updated_by_device_id)`.
+    /// Detaches all `capture_contexts` referencing the tag before deleting it so
+    /// no dangling note-tag associations are left behind.
+    pub async fn apply_remote_tag_delete(
+        &self,
+        delete: &SyncTagDelete,
+    ) -> CoreResult<TagReconcileOutcome> {
+        let mut tx = self.begin_immediate().await?;
+
+        let current: Option<SyncTag> = sqlx::query_as(
+            "SELECT id, label, normalized_label, created_at, updated_at, updated_by_device_id
+             FROM text_contexts WHERE id = ?",
+        )
+        .bind(&delete.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(current) = current {
+            let cmp = cmp_tag_revision(
+                (&delete.deleted_at, &delete.device_id),
+                (&current.updated_at, &current.updated_by_device_id),
+            );
+            if cmp == std::cmp::Ordering::Less {
+                tx.commit().await?;
+                return Ok(TagReconcileOutcome::Ignored);
+            }
+
+            let affected_notes: Vec<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT notes.id, notes.body
+                 FROM live_notes AS notes
+                 JOIN capture_contexts ON capture_contexts.note_id = notes.id
+                 WHERE capture_contexts.text_context_id = ?",
+            )
+            .bind(&delete.id)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            sqlx::query("DELETE FROM capture_contexts WHERE text_context_id = ?")
+                .bind(&delete.id)
+                .execute(&mut *tx)
+                .await?;
+
+            sqlx::query("DELETE FROM text_contexts WHERE id = ?")
+                .bind(&delete.id)
+                .execute(&mut *tx)
+                .await?;
+
+            sqlx::query(
+                "INSERT OR REPLACE INTO sync_tombstones
+                    (entity_type, entity_id, deleted_at, deleted_by_device_id)
+                 VALUES ('text_context', ?, ?, ?)",
+            )
+            .bind(&delete.id)
+            .bind(&delete.deleted_at)
+            .bind(&delete.device_id)
+            .execute(&mut *tx)
+            .await?;
+
+            for (note_id, body) in affected_notes {
+                upsert_note_search_index(&mut tx, &note_id, &body).await?;
+            }
+
+            tx.commit().await?;
+            return Ok(TagReconcileOutcome::Deleted {
+                id: delete.id.clone(),
+            });
+        }
+
+        // Tag is not currently live; check existing tombstone and clean any alias.
+        let existing_tombstone: Option<(String, String)> = sqlx::query_as(
+            "SELECT deleted_at, deleted_by_device_id
+             FROM sync_tombstones
+             WHERE entity_type = 'text_context' AND entity_id = ?",
+        )
+        .bind(&delete.id)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some((tomb_at, tomb_dev)) = existing_tombstone
+            && cmp_tag_revision((&delete.deleted_at, &delete.device_id), (&tomb_at, &tomb_dev))
+                != std::cmp::Ordering::Greater
+        {
+            tx.commit().await?;
+            return Ok(TagReconcileOutcome::Ignored);
+        }
+
+        sqlx::query("DELETE FROM text_context_aliases WHERE alias_id = ?")
+            .bind(&delete.id)
+            .execute(&mut *tx)
+            .await?;
+
+        sqlx::query(
+            "INSERT OR REPLACE INTO sync_tombstones
+                (entity_type, entity_id, deleted_at, deleted_by_device_id)
+             VALUES ('text_context', ?, ?, ?)",
+        )
+        .bind(&delete.id)
+        .bind(&delete.deleted_at)
+        .bind(&delete.device_id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+        Ok(TagReconcileOutcome::Deleted {
+            id: delete.id.clone(),
+        })
+    }
+
     pub async fn refresh_failed_url_titles(&self) -> CoreResult<()> {
         self.enqueue_url_title_refresh(UrlTitleRefreshScope::Failed)
             .await
@@ -1686,6 +2132,7 @@ impl NoteRepository {
                     capture_contexts.url_title_fetched_at,
                     capture_contexts.source_path,
                     capture_contexts.managed_path,
+                    capture_contexts.image_sha256,
                     capture_contexts.quote,
                     capture_contexts.source_label, capture_contexts.source_uri, capture_contexts.media_artist, capture_contexts.media_position_ms,
                     capture_contexts.created_at,
@@ -1790,6 +2237,7 @@ struct CaptureContextRow {
     url_title_fetched_at: Option<String>,
     source_path: Option<String>,
     managed_path: Option<String>,
+    image_sha256: Option<String>,
     quote: Option<String>,
     source_label: Option<String>,
     source_uri: Option<String>,
@@ -1818,6 +2266,7 @@ impl CaptureContextRow {
             url_title_fetched_at: self.url_title_fetched_at,
             source_path: self.source_path,
             managed_path: self.managed_path,
+            image_sha256: self.image_sha256,
             quote: self.quote,
             created_at: self.created_at,
             updated_at: self.updated_at,
@@ -1945,6 +2394,7 @@ where
             capture_contexts.url_title_fetched_at,
             capture_contexts.source_path,
             capture_contexts.managed_path,
+            capture_contexts.image_sha256,
             capture_contexts.quote,
             capture_contexts.source_label, capture_contexts.source_uri, capture_contexts.media_artist, capture_contexts.media_position_ms,
             capture_contexts.created_at,
@@ -2262,11 +2712,15 @@ fn matches_input(paths: &AppPaths, old: &CaptureContext, input: &CaptureContextI
                 old.managed_path.as_deref().map(Path::new) == Some(path.as_path())
             })
         }
-        CaptureContextInput::ImagePasted { bytes, .. } => old
-            .managed_path
-            .as_ref()
-            .and_then(|path| validate_managed_image_path(paths, path).ok())
-            .is_some_and(|path| std::fs::read(path).is_ok_and(|stored| stored == bytes.as_ref())),
+        CaptureContextInput::ImagePasted { bytes, .. } => {
+            if let Some(existing_hash) = old.image_sha256.as_deref() {
+                return existing_hash == sha256_hex(bytes.as_ref());
+            }
+            old.managed_path
+                .as_ref()
+                .and_then(|path| validate_managed_image_path(paths, path).ok())
+                .is_some_and(|path| std::fs::read(path).is_ok_and(|stored| stored == bytes.as_ref()))
+        }
     }
 }
 
@@ -2293,6 +2747,7 @@ async fn persist_capture_context(
             url_title_fetched_at: None,
             source_path: None,
             managed_path: None,
+            image_sha256: None,
             quote: source.quote.clone(),
             source_uri: source.uri.clone(),
             media_artist: source.media_artist.clone(),
@@ -2313,6 +2768,7 @@ async fn persist_capture_context(
             url_title_fetched_at: None,
             source_path: None,
             managed_path: None,
+            image_sha256: None,
             source_uri: None,
             media_artist: None,
             media_position_ms: None,
@@ -2375,6 +2831,7 @@ async fn persist_capture_context(
                 url_title_fetched_at: metadata.fetched_at,
                 source_path: None,
                 managed_path: None,
+                image_sha256: None,
                 source_uri: None,
                 media_artist: None,
                 media_position_ms: None,
@@ -2389,17 +2846,28 @@ async fn persist_capture_context(
         }
         CaptureContextInput::ImageFile { source_path } => {
             // If `source_path` is already inside managed storage, reuse it instead of re-copying.
-            let (final_managed, final_source) =
+            let (final_managed, final_source, sha256) =
                 if let Ok(existing_managed) = validate_managed_image_path(paths, source_path) {
-                    (existing_managed.display().to_string(), None)
+                    let sha256 = sha256_file_hex(&existing_managed)?;
+                    (existing_managed.display().to_string(), None, sha256)
                 } else {
                     let source = Path::new(source_path);
-                    let extension = source.extension().and_then(OsStr::to_str).unwrap_or("bin");
-                    let managed_path = next_managed_image_path(paths, extension);
-                    std::fs::copy(source, &managed_path)?;
+                    let sha256 = sha256_file_hex(source)?;
+                    let managed_path = if let Some(existing) =
+                        find_existing_managed_image_by_hash(connection, paths, &sha256).await?
+                    {
+                        existing
+                    } else {
+                        let extension =
+                            sanitize_image_extension(source.extension().and_then(OsStr::to_str));
+                        let target = content_hashed_image_path(paths, &sha256, &extension);
+                        copy_content_hashed_file(source, &target)?;
+                        target
+                    };
                     (
                         managed_path.display().to_string(),
                         Some(source_path.clone()),
+                        sha256,
                     )
                 };
 
@@ -2416,6 +2884,7 @@ async fn persist_capture_context(
                 url_title_fetched_at: None,
                 source_path: final_source,
                 managed_path: Some(final_managed),
+                image_sha256: Some(sha256),
                 source_uri: None,
                 media_artist: None,
                 media_position_ms: None,
@@ -2426,6 +2895,7 @@ async fn persist_capture_context(
         }
         CaptureContextInput::ImageManaged { managed_path } => {
             let validated_path = validate_managed_image_path(paths, managed_path)?;
+            let sha256 = sha256_file_hex(&validated_path)?;
 
             CaptureContext {
                 id,
@@ -2440,6 +2910,7 @@ async fn persist_capture_context(
                 url_title_fetched_at: None,
                 source_path: None,
                 managed_path: Some(validated_path.display().to_string()),
+                image_sha256: Some(sha256),
                 source_uri: None,
                 media_artist: None,
                 media_position_ms: None,
@@ -2453,9 +2924,18 @@ async fn persist_capture_context(
             mime_type,
             file_name,
         } => {
-            let extension = image_extension(file_name.as_deref(), mime_type);
-            let managed_path = next_managed_image_path(paths, &extension);
-            std::fs::write(&managed_path, bytes.as_ref())?;
+            let sha256 = sha256_hex(bytes.as_ref());
+            let managed_path = if let Some(existing) =
+                find_existing_managed_image_by_hash(connection, paths, &sha256).await?
+            {
+                existing
+            } else {
+                let extension =
+                    sanitize_image_extension(Some(&image_extension(file_name.as_deref(), mime_type)));
+                let target = content_hashed_image_path(paths, &sha256, &extension);
+                write_content_hashed_bytes(&target, bytes.as_ref())?;
+                target
+            };
 
             CaptureContext {
                 id,
@@ -2470,6 +2950,7 @@ async fn persist_capture_context(
                 url_title_fetched_at: None,
                 source_path: None,
                 managed_path: Some(managed_path.display().to_string()),
+                image_sha256: Some(sha256),
                 source_uri: None,
                 media_artist: None,
                 media_position_ms: None,
@@ -2483,10 +2964,202 @@ async fn persist_capture_context(
     Ok(context)
 }
 
-fn next_managed_image_path(paths: &AppPaths, extension: &str) -> PathBuf {
-    paths
-        .images_dir
-        .join(format!("{}.{}", Uuid::new_v4(), extension))
+/// Computes the 64-character lowercase hex SHA-256 digest of raw bytes,
+/// matching `plaintext_sha256` in `docs/sync-mailbox-spec.md` §2.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// Streams a file from disk and returns its 64-character lowercase hex SHA-256 digest.
+pub fn sha256_file_hex(path: &Path) -> std::io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn sanitize_image_extension(ext: Option<&str>) -> String {
+    let cleaned: String = ext
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('.')
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    match cleaned.as_str() {
+        "" => "bin".to_string(),
+        "jpeg" => "jpg".to_string(),
+        _ => cleaned,
+    }
+}
+
+fn content_hashed_image_path(paths: &AppPaths, sha256: &str, extension: &str) -> PathBuf {
+    let base = std::fs::canonicalize(&paths.images_dir).unwrap_or_else(|_| paths.images_dir.clone());
+    base.join(format!("{sha256}.{extension}"))
+}
+
+fn write_content_hashed_bytes(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if target.is_file() {
+        return Ok(());
+    }
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing managed image dir")
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".tmp-{}", Uuid::new_v4()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        if !target.is_file() {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn copy_content_hashed_file(source: &Path, target: &Path) -> std::io::Result<()> {
+    if target.is_file() {
+        return Ok(());
+    }
+    let parent = target.parent().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing managed image dir")
+    })?;
+    std::fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".tmp-{}", Uuid::new_v4()));
+    std::fs::copy(source, &tmp)?;
+    if let Err(err) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        if !target.is_file() {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+async fn find_existing_managed_image_by_hash(
+    connection: &mut sqlx::SqliteConnection,
+    paths: &AppPaths,
+    sha256: &str,
+) -> CoreResult<Option<PathBuf>> {
+    let existing_paths: Vec<String> = sqlx::query_scalar(
+        "SELECT managed_path FROM capture_contexts
+         WHERE image_sha256 = ? AND managed_path IS NOT NULL
+         ORDER BY created_at ASC, id ASC",
+    )
+    .bind(sha256)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for path in existing_paths {
+        if let Ok(validated) = validate_managed_image_path(paths, &path)
+            && validated.is_file()
+        {
+            return Ok(Some(validated));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) async fn migrate_legacy_managed_images_on_pool(
+    pool: &SqlitePool,
+    paths: &AppPaths,
+) -> CoreResult<ImageMigrationReport> {
+    let legacy_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, managed_path
+         FROM capture_contexts
+         WHERE context_type = 'image'
+           AND managed_path IS NOT NULL
+           AND image_sha256 IS NULL
+         ORDER BY created_at ASC, id ASC",
+    )
+    .fetch_all(pool)
+    .await?;
+
+    if legacy_rows.is_empty() {
+        return Ok(ImageMigrationReport::default());
+    }
+
+    let mut report = ImageMigrationReport::default();
+    let mut legacy_cleanup_candidates: Vec<(String, PathBuf)> = Vec::new();
+
+    for (context_id, raw_managed_path) in legacy_rows {
+        let Ok(existing_path) = validate_managed_image_path(paths, &raw_managed_path) else {
+            report.skipped_missing += 1;
+            continue;
+        };
+        if !existing_path.is_file() {
+            report.skipped_missing += 1;
+            continue;
+        }
+
+        let sha256 = match sha256_file_hex(&existing_path) {
+            Ok(hash) => hash,
+            Err(_) => {
+                report.skipped_missing += 1;
+                continue;
+            }
+        };
+
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+
+        let (target_path, deduplicated) = if let Some(existing_target) =
+            find_existing_managed_image_by_hash(&mut tx, paths, &sha256).await?
+        {
+            (existing_target, true)
+        } else {
+            let ext = sanitize_image_extension(existing_path.extension().and_then(OsStr::to_str));
+            let target = content_hashed_image_path(paths, &sha256, &ext);
+            let already_existed = existing_path != target && target.is_file();
+            if existing_path != target && !already_existed {
+                copy_content_hashed_file(&existing_path, &target)?;
+            }
+            (target, already_existed)
+        };
+
+        let target_str = target_path.display().to_string();
+        sqlx::query(
+            "UPDATE capture_contexts
+             SET managed_path = ?, image_sha256 = ?
+             WHERE id = ?",
+        )
+        .bind(&target_str)
+        .bind(&sha256)
+        .bind(&context_id)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        report.migrated += 1;
+        if deduplicated {
+            report.deduplicated += 1;
+        }
+        if existing_path != target_path {
+            legacy_cleanup_candidates.push((raw_managed_path, existing_path));
+        }
+    }
+
+    for (raw_path, canonical_path) in legacy_cleanup_candidates {
+        let canonical_str = canonical_path.display().to_string();
+        let remaining: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM capture_contexts
+             WHERE managed_path = ? OR managed_path = ?",
+        )
+        .bind(&raw_path)
+        .bind(&canonical_str)
+        .fetch_one(pool)
+        .await?;
+
+        if remaining == 0
+            && validate_managed_image_path(paths, &canonical_str).is_ok()
+        {
+            let _ = std::fs::remove_file(&canonical_path);
+        }
+    }
+
+    Ok(report)
 }
 
 fn validate_managed_image_path(
@@ -2558,6 +3231,327 @@ async fn find_or_create_text_context(
     .await?;
 
     Ok(id)
+}
+
+/// Compares two RFC 3339 timestamps by UTC instant when both parse, falling back
+/// to lexicographical comparison (which also orders HLC strings).
+fn cmp_timestamp(a: &str, b: &str) -> std::cmp::Ordering {
+    match (
+        DateTime::parse_from_rfc3339(a),
+        DateTime::parse_from_rfc3339(b),
+    ) {
+        (Ok(ta), Ok(tb)) => ta.with_timezone(&Utc).cmp(&tb.with_timezone(&Utc)),
+        _ => a.cmp(b),
+    }
+}
+
+fn min_timestamp<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if cmp_timestamp(a, b) == std::cmp::Ordering::Greater {
+        b
+    } else {
+        a
+    }
+}
+
+/// Deterministic total order on `(timestamp, device_id)` for tag mutations.
+fn cmp_tag_revision(a: (&str, &str), b: (&str, &str)) -> std::cmp::Ordering {
+    cmp_timestamp(a.0, b.0).then_with(|| a.1.cmp(b.1))
+}
+
+/// Canonical tag ID winner on concurrent creation/merge: earliest `(created_at, id)` wins.
+fn pick_canonical_tag<'a>(a: &'a SyncTag, b: &'a SyncTag) -> (&'a SyncTag, &'a SyncTag) {
+    let ord = cmp_timestamp(&a.created_at, &b.created_at).then_with(|| a.id.cmp(&b.id));
+    if ord == std::cmp::Ordering::Greater {
+        (b, a)
+    } else {
+        (a, b)
+    }
+}
+
+/// Deterministic LWW label winner between two tags sharing the same `normalized_label`:
+/// greatest `(updated_at, updated_by_device_id, label, id)` wins.
+fn pick_lww_tag_label<'a>(a: &'a SyncTag, b: &'a SyncTag) -> (&'a str, &'a str, &'a str) {
+    let ord = cmp_tag_revision(
+        (&a.updated_at, &a.updated_by_device_id),
+        (&b.updated_at, &b.updated_by_device_id),
+    )
+    .then_with(|| a.label.cmp(&b.label))
+    .then_with(|| a.id.cmp(&b.id));
+    if ord == std::cmp::Ordering::Less {
+        (&b.label, &b.updated_at, &b.updated_by_device_id)
+    } else {
+        (&a.label, &a.updated_at, &a.updated_by_device_id)
+    }
+}
+
+async fn rebuild_search_for_tag(
+    tx: &mut sqlx::Transaction<'static, Sqlite>,
+    tag_id: &str,
+) -> CoreResult<()> {
+    let affected_notes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT notes.id, notes.body
+         FROM live_notes AS notes
+         JOIN capture_contexts ON capture_contexts.note_id = notes.id
+         WHERE capture_contexts.text_context_id = ?",
+    )
+    .bind(tag_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for (note_id, body) in affected_notes {
+        upsert_note_search_index(tx, &note_id, &body).await?;
+    }
+    Ok(())
+}
+
+async fn remap_tag_capture_contexts(
+    tx: &mut sqlx::Transaction<'static, Sqlite>,
+    from_id: &str,
+    to_id: &str,
+) -> CoreResult<()> {
+    // Drop duplicate note-tag links on notes that already carry `to_id`.
+    sqlx::query(
+        "DELETE FROM capture_contexts
+         WHERE text_context_id = ?
+           AND note_id IN (
+               SELECT note_id FROM capture_contexts WHERE text_context_id = ?
+           )",
+    )
+    .bind(from_id)
+    .bind(to_id)
+    .execute(&mut **tx)
+    .await?;
+
+    // Remap remaining links onto `to_id` (clearing legacy text_value so the joined
+    // canonical `text_contexts.label` is always authoritative).
+    sqlx::query(
+        "UPDATE capture_contexts
+         SET text_context_id = ?, text_value = NULL
+         WHERE text_context_id = ?",
+    )
+    .bind(to_id)
+    .bind(from_id)
+    .execute(&mut **tx)
+    .await?;
+
+    Ok(())
+}
+
+/// Merges two live `text_contexts` rows that now share the same `normalized_label`
+/// (e.g. a rename colliding with another live tag).
+async fn merge_two_live_tags(
+    tx: &mut sqlx::Transaction<'static, Sqlite>,
+    a: &SyncTag,
+    b: &SyncTag,
+) -> CoreResult<TagReconcileOutcome> {
+    let (winner, loser) = pick_canonical_tag(a, b);
+    let min_created = min_timestamp(&a.created_at, &b.created_at).to_string();
+    let (win_label, win_updated_at, win_dev) = pick_lww_tag_label(a, b);
+    let win_label = win_label.to_string();
+    let win_updated_at = win_updated_at.to_string();
+    let win_dev = win_dev.to_string();
+    let normalized_label = win_label.to_lowercase();
+
+    let affected_notes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT notes.id, notes.body
+         FROM live_notes AS notes
+         JOIN capture_contexts ON capture_contexts.note_id = notes.id
+         WHERE capture_contexts.text_context_id IN (?, ?)",
+    )
+    .bind(&winner.id)
+    .bind(&loser.id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    remap_tag_capture_contexts(tx, &loser.id, &winner.id).await?;
+
+    sqlx::query("UPDATE text_context_aliases SET canonical_id = ? WHERE canonical_id = ?")
+        .bind(&winner.id)
+        .bind(&loser.id)
+        .execute(&mut **tx)
+        .await?;
+
+    // Delete `loser` first so updating `winner.normalized_label` cannot hit the unique index.
+    sqlx::query("DELETE FROM text_contexts WHERE id = ?")
+        .bind(&loser.id)
+        .execute(&mut **tx)
+        .await?;
+
+    // Remove the trigger-inserted tombstone because `loser` was merged, not deleted.
+    sqlx::query(
+        "DELETE FROM sync_tombstones
+         WHERE entity_type = 'text_context' AND entity_id = ?",
+    )
+    .bind(&loser.id)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "UPDATE text_contexts
+         SET label = ?, normalized_label = ?, created_at = ?, updated_at = ?, updated_by_device_id = ?
+         WHERE id = ?",
+    )
+    .bind(&win_label)
+    .bind(&normalized_label)
+    .bind(&min_created)
+    .bind(&win_updated_at)
+    .bind(&win_dev)
+    .bind(&winner.id)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT OR REPLACE INTO text_context_aliases (alias_id, canonical_id, merged_at)
+         VALUES (?, ?, ?)",
+    )
+    .bind(&loser.id)
+    .bind(&winner.id)
+    .bind(&win_updated_at)
+    .execute(&mut **tx)
+    .await?;
+
+    for (note_id, body) in affected_notes {
+        upsert_note_search_index(tx, &note_id, &body).await?;
+    }
+
+    Ok(TagReconcileOutcome::Merged {
+        canonical_id: winner.id.clone(),
+        merged_from_id: loser.id.clone(),
+        label: win_label,
+    })
+}
+
+/// Merges a not-yet-inserted remote tag `incoming` with an already-live tag `existing`
+/// that has the same `normalized_label` (concurrent tag creation).
+async fn merge_incoming_into_existing(
+    tx: &mut sqlx::Transaction<'static, Sqlite>,
+    incoming: &SyncTag,
+    existing: &SyncTag,
+) -> CoreResult<TagReconcileOutcome> {
+    let (winner, loser) = pick_canonical_tag(incoming, existing);
+    let min_created = min_timestamp(&incoming.created_at, &existing.created_at).to_string();
+    let (win_label, win_updated_at, win_dev) = pick_lww_tag_label(incoming, existing);
+    let win_label = win_label.to_string();
+    let win_updated_at = win_updated_at.to_string();
+    let win_dev = win_dev.to_string();
+    let normalized_label = win_label.to_lowercase();
+
+    if winner.id == existing.id {
+        // Local `existing` keeps its ID; `incoming` becomes an alias of `existing`.
+        sqlx::query(
+            "UPDATE text_contexts
+             SET label = ?, created_at = ?, updated_at = ?, updated_by_device_id = ?
+             WHERE id = ?",
+        )
+        .bind(&win_label)
+        .bind(&min_created)
+        .bind(&win_updated_at)
+        .bind(&win_dev)
+        .bind(&existing.id)
+        .execute(&mut **tx)
+        .await?;
+
+        remap_tag_capture_contexts(tx, &incoming.id, &existing.id).await?;
+
+        sqlx::query("UPDATE text_context_aliases SET canonical_id = ? WHERE canonical_id = ?")
+            .bind(&existing.id)
+            .bind(&incoming.id)
+            .execute(&mut **tx)
+            .await?;
+
+        sqlx::query(
+            "INSERT OR REPLACE INTO text_context_aliases (alias_id, canonical_id, merged_at)
+             VALUES (?, ?, ?)",
+        )
+        .bind(&incoming.id)
+        .bind(&existing.id)
+        .bind(&win_updated_at)
+        .execute(&mut **tx)
+        .await?;
+
+        rebuild_search_for_tag(tx, &existing.id).await?;
+
+        return Ok(TagReconcileOutcome::Merged {
+            canonical_id: existing.id.clone(),
+            merged_from_id: incoming.id.clone(),
+            label: win_label,
+        });
+    }
+
+    // Remote `incoming` wins canonical ID; replace `existing` without violating the
+    // unique index on `normalized_label` or triggering ON DELETE SET NULL.
+    let affected_notes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT DISTINCT notes.id, notes.body
+         FROM live_notes AS notes
+         JOIN capture_contexts ON capture_contexts.note_id = notes.id
+         WHERE capture_contexts.text_context_id IN (?, ?)",
+    )
+    .bind(&existing.id)
+    .bind(&incoming.id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    let temp_norm = format!("__merging__:{}:{}", existing.id, Uuid::new_v4());
+    sqlx::query("UPDATE text_contexts SET normalized_label = ? WHERE id = ?")
+        .bind(&temp_norm)
+        .bind(&existing.id)
+        .execute(&mut **tx)
+        .await?;
+
+    sqlx::query(
+        "INSERT INTO text_contexts
+            (id, label, normalized_label, created_at, updated_at, updated_by_device_id)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&incoming.id)
+    .bind(&win_label)
+    .bind(&normalized_label)
+    .bind(&min_created)
+    .bind(&win_updated_at)
+    .bind(&win_dev)
+    .execute(&mut **tx)
+    .await?;
+
+    remap_tag_capture_contexts(tx, &existing.id, &incoming.id).await?;
+
+    sqlx::query("UPDATE text_context_aliases SET canonical_id = ? WHERE canonical_id = ?")
+        .bind(&incoming.id)
+        .bind(&existing.id)
+        .execute(&mut **tx)
+        .await?;
+
+    sqlx::query("DELETE FROM text_contexts WHERE id = ?")
+        .bind(&existing.id)
+        .execute(&mut **tx)
+        .await?;
+
+    sqlx::query(
+        "DELETE FROM sync_tombstones
+         WHERE entity_type = 'text_context' AND entity_id = ?",
+    )
+    .bind(&existing.id)
+    .execute(&mut **tx)
+    .await?;
+
+    sqlx::query(
+        "INSERT OR REPLACE INTO text_context_aliases (alias_id, canonical_id, merged_at)
+         VALUES (?, ?, ?)",
+    )
+    .bind(&existing.id)
+    .bind(&incoming.id)
+    .bind(&win_updated_at)
+    .execute(&mut **tx)
+    .await?;
+
+    for (note_id, body) in affected_notes {
+        upsert_note_search_index(tx, &note_id, &body).await?;
+    }
+
+    Ok(TagReconcileOutcome::Merged {
+        canonical_id: winner.id.clone(),
+        merged_from_id: loser.id.clone(),
+        label: win_label,
+    })
 }
 
 fn pending_url_title_metadata() -> UrlTitleMetadata {
@@ -4686,6 +5680,541 @@ mod tests {
             .filter_map(|c| c.text_value.as_deref())
             .collect();
         assert_eq!(replaced_labels, vec!["only"]);
+    }
+
+    #[tokio::test]
+    async fn concurrent_tag_creation_converges_deterministically_and_remaps_notes() {
+        // Two devices independently create "rust" / "Rust" with different IDs.
+        let tag_a = super::SyncTag {
+            id: "tag-a".into(),
+            label: "Rust".into(),
+            normalized_label: "rust".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T10:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let tag_b = super::SyncTag {
+            id: "tag-b".into(),
+            label: "rust".into(),
+            normalized_label: "rust".into(),
+            created_at: "2026-04-01T10:05:00Z".into(),
+            updated_at: "2026-04-01T10:05:00Z".into(),
+            updated_by_device_id: "dev-b".into(),
+        };
+
+        // Device 1 starts with tag_a, then receives tag_b.
+        let dev1 = test_repo().await;
+        dev1.apply_remote_tag_upsert(&tag_a).await.unwrap();
+        let note1 = dev1
+            .save_note(SaveNoteInput {
+                note_id: Some("n1".into()),
+                body: "Device 1 note".into(),
+                capture_contexts: vec![CaptureContextInput::Text {
+                    text: "Rust".into(),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            note1.capture_contexts[0].text_context_id.as_deref(),
+            Some("tag-a")
+        );
+        let outcome1 = dev1.apply_remote_tag_upsert(&tag_b).await.unwrap();
+        assert_eq!(
+            outcome1,
+            super::TagReconcileOutcome::Merged {
+                canonical_id: "tag-a".into(),
+                merged_from_id: "tag-b".into(),
+                label: "rust".into(),
+            }
+        );
+
+        // Device 2 starts with tag_b (and a note referencing tag_b), then receives tag_a.
+        let dev2 = test_repo().await;
+        dev2.apply_remote_tag_upsert(&tag_b).await.unwrap();
+        let note2 = dev2
+            .save_note(SaveNoteInput {
+                note_id: Some("n2".into()),
+                body: "Device 2 note".into(),
+                capture_contexts: vec![CaptureContextInput::Text {
+                    text: "rust".into(),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            note2.capture_contexts[0].text_context_id.as_deref(),
+            Some("tag-b")
+        );
+        let outcome2 = dev2.apply_remote_tag_upsert(&tag_a).await.unwrap();
+        assert_eq!(
+            outcome2,
+            super::TagReconcileOutcome::Merged {
+                canonical_id: "tag-a".into(),
+                merged_from_id: "tag-b".into(),
+                label: "rust".into(),
+            }
+        );
+
+        // Both devices converge to identical tag state and canonical alias.
+        assert_eq!(
+            dev1.list_tags_for_sync().await.unwrap(),
+            dev2.list_tags_for_sync().await.unwrap()
+        );
+        assert_eq!(dev1.resolve_canonical_tag_id("tag-b").await.unwrap(), "tag-a");
+        assert_eq!(dev2.resolve_canonical_tag_id("tag-b").await.unwrap(), "tag-a");
+
+        // Device 2's note was cleanly remapped from tag-b to tag-a with zero dangling refs.
+        let reloaded_n2 = dev2.get_note("n2").await.unwrap().unwrap();
+        assert_eq!(reloaded_n2.capture_contexts.len(), 1);
+        assert_eq!(
+            reloaded_n2.capture_contexts[0].text_context_id.as_deref(),
+            Some("tag-a")
+        );
+        assert_eq!(
+            reloaded_n2.capture_contexts[0].text_value.as_deref(),
+            Some("rust")
+        );
+        let dangling: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM capture_contexts WHERE context_type = 'text' AND text_context_id IS NULL",
+        )
+        .fetch_one(dev2.pool())
+        .await
+        .unwrap();
+        assert_eq!(dangling, 0);
+
+        // Re-delivering tag_b is idempotent.
+        assert_eq!(
+            dev2.apply_remote_tag_upsert(&tag_b).await.unwrap(),
+            super::TagReconcileOutcome::Ignored
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_tag_rename_converges_regardless_of_arrival_order() {
+        let base = super::SyncTag {
+            id: "tag-1".into(),
+            label: "Crypto".into(),
+            normalized_label: "crypto".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T10:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        // Same UTC instant (+03:00 vs Z); dev-b > dev-a breaks the tie deterministically.
+        let rename_a = super::SyncTag {
+            id: "tag-1".into(),
+            label: "Applied Crypto".into(),
+            normalized_label: "applied crypto".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T14:00:00+03:00".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let rename_b = super::SyncTag {
+            id: "tag-1".into(),
+            label: "Cryptography".into(),
+            normalized_label: "cryptography".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T11:00:00Z".into(),
+            updated_by_device_id: "dev-b".into(),
+        };
+
+        let dev1 = test_repo().await;
+        dev1.apply_remote_tag_upsert(&base).await.unwrap();
+        dev1.save_note(SaveNoteInput {
+            note_id: Some("n1".into()),
+            body: "Encryption notes".into(),
+            capture_contexts: vec![CaptureContextInput::Text {
+                text: "Crypto".into(),
+            }],
+            known_tags: None,
+        })
+        .await
+        .unwrap();
+        dev1.apply_remote_tag_upsert(&rename_a).await.unwrap();
+        dev1.apply_remote_tag_upsert(&rename_b).await.unwrap();
+
+        let dev2 = test_repo().await;
+        dev2.apply_remote_tag_upsert(&base).await.unwrap();
+        dev2.apply_remote_tag_upsert(&rename_b).await.unwrap();
+        assert_eq!(
+            dev2.apply_remote_tag_upsert(&rename_a).await.unwrap(),
+            super::TagReconcileOutcome::Ignored
+        );
+
+        assert_eq!(
+            dev1.list_tags_for_sync().await.unwrap(),
+            dev2.list_tags_for_sync().await.unwrap()
+        );
+        assert_eq!(
+            dev1.get_tag_for_sync("tag-1").await.unwrap().unwrap().label,
+            "Cryptography"
+        );
+        assert_eq!(
+            dev1.search_notes("Cryptography", 5).await.unwrap().len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_rename_colliding_with_existing_label_merges_without_unique_violation() {
+        let repo = test_repo().await;
+        let tag_old = super::SyncTag {
+            id: "tag-1".into(),
+            label: "Old".into(),
+            normalized_label: "old".into(),
+            created_at: "2026-04-01T09:00:00Z".into(),
+            updated_at: "2026-04-01T09:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let tag_target = super::SyncTag {
+            id: "tag-2".into(),
+            label: "Systems".into(),
+            normalized_label: "systems".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T10:00:00Z".into(),
+            updated_by_device_id: "dev-b".into(),
+        };
+        repo.apply_remote_tag_upsert(&tag_old).await.unwrap();
+        repo.apply_remote_tag_upsert(&tag_target).await.unwrap();
+
+        // Note has BOTH tags; merging must deduplicate per note.
+        repo.save_note(SaveNoteInput {
+            note_id: Some("both".into()),
+            body: "Has both tags".into(),
+            capture_contexts: vec![
+                CaptureContextInput::Text { text: "Old".into() },
+                CaptureContextInput::Text {
+                    text: "Systems".into(),
+                },
+            ],
+            known_tags: None,
+        })
+        .await
+        .unwrap();
+
+        // Remote renames tag-1 -> "systems" (colliding with tag-2).
+        let rename_old = super::SyncTag {
+            id: "tag-1".into(),
+            label: "systems".into(),
+            normalized_label: "systems".into(),
+            created_at: "2026-04-01T09:00:00Z".into(),
+            updated_at: "2026-04-01T12:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let outcome = repo.apply_remote_tag_upsert(&rename_old).await.unwrap();
+        assert_eq!(
+            outcome,
+            super::TagReconcileOutcome::Merged {
+                canonical_id: "tag-1".into(),
+                merged_from_id: "tag-2".into(),
+                label: "systems".into(),
+            }
+        );
+
+        let tags = repo.list_tags_for_sync().await.unwrap();
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].id, "tag-1");
+        assert_eq!(tags[0].label, "systems");
+
+        let note = repo.get_note("both").await.unwrap().unwrap();
+        assert_eq!(note.capture_contexts.len(), 1);
+        assert_eq!(
+            note.capture_contexts[0].text_context_id.as_deref(),
+            Some("tag-1")
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_rename_and_delete_converge_deterministically() {
+        let base = super::SyncTag {
+            id: "tag-x".into(),
+            label: "Draft".into(),
+            normalized_label: "draft".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T10:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+
+        // Case 1: Delete is newer than rename -> delete wins in both orders.
+        let older_rename = super::SyncTag {
+            id: "tag-x".into(),
+            label: "Published".into(),
+            normalized_label: "published".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T11:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let newer_delete = super::SyncTagDelete {
+            id: "tag-x".into(),
+            deleted_at: "2026-04-01T12:00:00Z".into(),
+            device_id: "dev-b".into(),
+        };
+
+        let r1 = test_repo().await;
+        r1.apply_remote_tag_upsert(&base).await.unwrap();
+        r1.save_note(SaveNoteInput {
+            note_id: Some("n1".into()),
+            body: "Tagged note".into(),
+            capture_contexts: vec![CaptureContextInput::Text {
+                text: "Draft".into(),
+            }],
+            known_tags: None,
+        })
+        .await
+        .unwrap();
+        r1.apply_remote_tag_upsert(&older_rename).await.unwrap();
+        assert_eq!(
+            r1.apply_remote_tag_delete(&newer_delete).await.unwrap(),
+            super::TagReconcileOutcome::Deleted { id: "tag-x".into() }
+        );
+        assert!(r1.get_tag_for_sync("tag-x").await.unwrap().is_none());
+        assert!(
+            r1.get_note("n1")
+                .await
+                .unwrap()
+                .unwrap()
+                .capture_contexts
+                .is_empty()
+        );
+        assert!(r1.search_notes("Published", 5).await.unwrap().is_empty());
+
+        let r2 = test_repo().await;
+        r2.apply_remote_tag_upsert(&base).await.unwrap();
+        r2.apply_remote_tag_delete(&newer_delete).await.unwrap();
+        assert_eq!(
+            r2.apply_remote_tag_upsert(&older_rename).await.unwrap(),
+            super::TagReconcileOutcome::Ignored
+        );
+        assert_eq!(
+            r1.list_tags_for_sync().await.unwrap(),
+            r2.list_tags_for_sync().await.unwrap()
+        );
+
+        // Case 2: Exact tie on (timestamp, device_id) -> delete wins in both orders.
+        let tied_rename = super::SyncTag {
+            id: "tag-x".into(),
+            label: "Tied".into(),
+            normalized_label: "tied".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T15:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let tied_delete = super::SyncTagDelete {
+            id: "tag-x".into(),
+            deleted_at: "2026-04-01T15:00:00Z".into(),
+            device_id: "dev-a".into(),
+        };
+
+        let t1 = test_repo().await;
+        t1.apply_remote_tag_upsert(&tied_rename).await.unwrap();
+        assert_eq!(
+            t1.apply_remote_tag_delete(&tied_delete).await.unwrap(),
+            super::TagReconcileOutcome::Deleted { id: "tag-x".into() }
+        );
+        let t2 = test_repo().await;
+        t2.apply_remote_tag_delete(&tied_delete).await.unwrap();
+        assert_eq!(
+            t2.apply_remote_tag_upsert(&tied_rename).await.unwrap(),
+            super::TagReconcileOutcome::Ignored
+        );
+        assert!(t1.list_tags_for_sync().await.unwrap().is_empty());
+        assert!(t2.list_tags_for_sync().await.unwrap().is_empty());
+
+        // Case 3: Rename strictly newer than delete -> rename wins (resurrects if delete arrived first).
+        let newer_rename = super::SyncTag {
+            id: "tag-x".into(),
+            label: "Resurrected".into(),
+            normalized_label: "resurrected".into(),
+            created_at: "2026-04-01T10:00:00Z".into(),
+            updated_at: "2026-04-01T16:00:00Z".into(),
+            updated_by_device_id: "dev-a".into(),
+        };
+        let older_delete = super::SyncTagDelete {
+            id: "tag-x".into(),
+            deleted_at: "2026-04-01T15:00:00Z".into(),
+            device_id: "dev-b".into(),
+        };
+
+        let w1 = test_repo().await;
+        w1.apply_remote_tag_upsert(&newer_rename).await.unwrap();
+        assert_eq!(
+            w1.apply_remote_tag_delete(&older_delete).await.unwrap(),
+            super::TagReconcileOutcome::Ignored
+        );
+
+        let w2 = test_repo().await;
+        w2.apply_remote_tag_delete(&older_delete).await.unwrap();
+        assert_eq!(
+            w2.apply_remote_tag_upsert(&newer_rename).await.unwrap(),
+            super::TagReconcileOutcome::Applied {
+                canonical_id: "tag-x".into(),
+                label: "Resurrected".into(),
+            }
+        );
+        assert_eq!(
+            w1.list_tags_for_sync().await.unwrap(),
+            w2.list_tags_for_sync().await.unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn content_hashed_images_deduplicate_across_file_and_paste() {
+        let repo = test_repo().await;
+        let (_img_dir, png_path) = fixture_png_path();
+        let bytes = fs::read(&png_path).unwrap();
+        let expected_sha = super::sha256_hex(&bytes);
+        assert_eq!(expected_sha.len(), 64);
+
+        let first = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("img-1".into()),
+                body: "Via file".into(),
+                capture_contexts: vec![CaptureContextInput::ImageFile {
+                    source_path: png_path,
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+
+        let second = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("img-2".into()),
+                body: "Via paste with different name".into(),
+                capture_contexts: vec![CaptureContextInput::ImagePasted {
+                    bytes: bytes.clone().into(),
+                    mime_type: "image/png".into(),
+                    file_name: Some("different-name.PNG".into()),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+
+        let ctx1 = &first.capture_contexts[0];
+        let ctx2 = &second.capture_contexts[0];
+        assert_eq!(ctx1.image_sha256(), Some(expected_sha.as_str()));
+        assert_eq!(ctx2.image_sha256(), Some(expected_sha.as_str()));
+        assert_eq!(ctx1.managed_path(), ctx2.managed_path());
+        assert!(
+            ctx1.managed_path()
+                .unwrap()
+                .ends_with(&format!("{expected_sha}.png"))
+        );
+
+        // Only a single deduplicated file should exist in images_dir.
+        let image_files: Vec<_> = fs::read_dir(&repo.paths().images_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        assert_eq!(image_files.len(), 1);
+
+        // A distinct image gets a distinct content-hashed filename without collision.
+        let other_bytes = b"different-image-payload".to_vec();
+        let other_sha = super::sha256_hex(&other_bytes);
+        let third = repo
+            .save_note(SaveNoteInput {
+                note_id: Some("img-3".into()),
+                body: "Different image".into(),
+                capture_contexts: vec![CaptureContextInput::ImagePasted {
+                    bytes: other_bytes.into(),
+                    mime_type: "image/jpeg".into(),
+                    file_name: Some("photo.JPEG".into()),
+                }],
+                known_tags: None,
+            })
+            .await
+            .unwrap();
+        let ctx3 = &third.capture_contexts[0];
+        assert_eq!(ctx3.image_sha256(), Some(other_sha.as_str()));
+        assert!(
+            ctx3.managed_path()
+                .unwrap()
+                .ends_with(&format!("{other_sha}.jpg"))
+        );
+        assert_ne!(ctx3.managed_path(), ctx1.managed_path());
+    }
+
+    #[tokio::test]
+    async fn migrates_and_deduplicates_legacy_managed_images_safely() {
+        let temp = TempDir::new().unwrap();
+        let paths = AppPaths::from_root(temp.path());
+        paths.ensure_dirs().unwrap();
+        let pool = connect(&paths).await.unwrap();
+        let repo = NoteRepository::new(pool.clone(), paths.clone());
+
+        // Seed two legacy UUID-named files with identical bytes and one missing file.
+        let (_img_dir, png_path) = fixture_png_path();
+        let bytes = fs::read(&png_path).unwrap();
+        let expected_sha = super::sha256_hex(&bytes);
+        let legacy_a = paths.images_dir.join("11111111-1111-1111-1111-111111111111.png");
+        let legacy_b = paths.images_dir.join("22222222-2222-2222-2222-222222222222.png");
+        let missing = paths.images_dir.join("33333333-3333-3333-3333-333333333333.png");
+        fs::write(&legacy_a, &bytes).unwrap();
+        fs::write(&legacy_b, &bytes).unwrap();
+
+        for (note_id, ctx_id, path) in [
+            ("n-a", "c-a", &legacy_a),
+            ("n-b", "c-b", &legacy_b),
+            ("n-missing", "c-missing", &missing),
+        ] {
+            sqlx::query(
+                "INSERT INTO notes (id, body, content_hash, analysis_status, created_at, updated_at)
+                 VALUES (?, 'legacy', 'h', 'not_requested', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            )
+            .bind(note_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO capture_contexts
+                    (id, note_id, context_type, managed_path, image_sha256, created_at, updated_at)
+                 VALUES (?, ?, 'image', ?, NULL, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            )
+            .bind(ctx_id)
+            .bind(note_id)
+            .bind(path.display().to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let report = repo.migrate_legacy_managed_images().await.unwrap();
+        assert_eq!(report.migrated, 2);
+        assert_eq!(report.deduplicated, 1);
+        assert_eq!(report.skipped_missing, 1);
+
+        let note_a = repo.get_note("n-a").await.unwrap().unwrap();
+        let note_b = repo.get_note("n-b").await.unwrap().unwrap();
+        assert_eq!(
+            note_a.capture_contexts[0].image_sha256(),
+            Some(expected_sha.as_str())
+        );
+        assert_eq!(
+            note_b.capture_contexts[0].image_sha256(),
+            Some(expected_sha.as_str())
+        );
+        assert_eq!(
+            note_a.capture_contexts[0].managed_path(),
+            note_b.capture_contexts[0].managed_path()
+        );
+        let dedup_path = Path::new(note_a.capture_contexts[0].managed_path().unwrap());
+        assert!(dedup_path.is_file());
+        assert_eq!(fs::read(dedup_path).unwrap(), bytes);
+        assert!(!legacy_a.exists());
+        assert!(!legacy_b.exists());
+
+        // Missing file row stayed intact without crashing migration.
+        let note_missing = repo.get_note("n-missing").await.unwrap().unwrap();
+        assert!(note_missing.capture_contexts[0].image_sha256().is_none());
+
+        // Second run is idempotent.
+        let second = repo.migrate_legacy_managed_images().await.unwrap();
+        assert_eq!(second.migrated, 0);
+        assert_eq!(second.deduplicated, 0);
+        assert_eq!(second.skipped_missing, 1);
     }
 
     async fn test_repo() -> TestRepo {

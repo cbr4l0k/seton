@@ -24,6 +24,8 @@ pub async fn connect(paths: &AppPaths) -> CoreResult<SqlitePool> {
 
     sqlx::migrate!("./migrations").run(&pool).await?;
 
+    crate::db::repository::migrate_legacy_managed_images_on_pool(&pool, paths).await?;
+
     Ok(pool)
 }
 

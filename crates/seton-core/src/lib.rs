@@ -14,7 +14,10 @@ pub mod url_titles;
 
 pub use active_context::{ActiveContext, ActiveContextKind, detect_active_context};
 pub use capture_state::{CaptureState, PendingLink};
-pub use db::repository::{NoteRepository, ProcessedUrlTitleJob, SaveNoteInput, SyncNote};
+pub use db::repository::{
+    ImageMigrationReport, NoteRepository, ProcessedUrlTitleJob, SaveNoteInput, SyncNote, SyncTag,
+    SyncTagDelete, TagReconcileOutcome, sha256_file_hex, sha256_hex,
+};
 pub use domain::capture_context::{CaptureContext, CaptureContextInput, CaptureContextKind, SourceCapture};
 pub use domain::note::{
     DayCounts, DayNotes, EditableTextContext, HighlightedText, KnownTextContext, MatchedTag,

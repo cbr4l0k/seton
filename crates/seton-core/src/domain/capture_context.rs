@@ -74,6 +74,9 @@ pub struct CaptureContext {
     pub url_title_fetched_at: Option<String>,
     pub source_path: Option<String>,
     pub managed_path: Option<String>,
+    /// Lowercase hex SHA-256 of the raw plaintext image bytes (`plaintext_sha256`
+    /// in docs/sync-mailbox-spec.md §2).
+    pub image_sha256: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -95,5 +98,9 @@ impl CaptureContext {
 
     pub fn managed_path(&self) -> Option<&str> {
         self.managed_path.as_deref()
+    }
+
+    pub fn image_sha256(&self) -> Option<&str> {
+        self.image_sha256.as_deref()
     }
 }
