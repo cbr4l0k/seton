@@ -124,4 +124,35 @@ class AssistDraftTest {
             draft.items.map { (it as CaptureItem.Reference).content },
         )
     }
+
+    @Test
+    fun numericDocumentSegmentFallsBackToAppLabel() {
+        val draft = assistDraft(
+            empty.copy(intentData = "content://org.readera.provider/docs/548"),
+            null,
+            appLabel = "ReadEra",
+        )
+        assertEquals(
+            listOf(ContextContent.Source(label = "ReadEra", uri = "content://org.readera.provider/docs/548")),
+            kept(draft),
+        )
+    }
+
+    @Test
+    fun documentAndOcrSourcesMergeIntoOneContext() {
+        val merged = mergeDocumentAndOcrSources(
+            listOf(
+                ContextContent.Source(label = "report (1).pdf", uri = "file:///report.pdf"),
+                ContextContent.Source(quote = "Modular rule systems", label = "MJ PDF"),
+                ContextContent.Image("/tmp/screen.png"),
+            )
+        )
+        assertEquals(
+            listOf(
+                ContextContent.Source(quote = "Modular rule systems", label = "report (1).pdf", uri = "file:///report.pdf"),
+                ContextContent.Image("/tmp/screen.png"),
+            ),
+            merged,
+        )
+    }
 }

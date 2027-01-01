@@ -22,6 +22,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowCompat
 import com.seton.app.capture.media.MediaContextExtractor
 import com.seton.app.capture.media.MediaUrlCorrelator
@@ -56,7 +57,7 @@ open class SetonVoiceInteractionSession internal constructor(
 ) : VoiceInteractionSession(context) {
     constructor(context: Context) : this(context, TesseractOcrEngine(context.applicationContext))
 
-    internal val lifecycle = AssistSessionLifecycleController(ocr) { hide() }
+    internal val lifecycle = AssistSessionLifecycleController(ocr) { finish() }
     val currentCapture = lifecycle.currentCapture
 
     val currentScreenshot = lifecycle.currentScreenshot
@@ -76,6 +77,7 @@ open class SetonVoiceInteractionSession internal constructor(
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
         return ComposeView(context).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnLifecycleDestroyed(owner))
             setContent {
                 val id by lifecycle.currentInvocation.collectAsState()
                 // One window serves every show, so each one starts from a fresh sheet.
@@ -109,11 +111,11 @@ open class SetonVoiceInteractionSession internal constructor(
         )
     }
 
-    /** Null if Android hides that app from this one. */
+    /** Falls back to known app names when Android 11+ package visibility hides the app. */
     private fun labelOf(packageName: String): String? = try {
         context.packageManager.run { getApplicationLabel(getApplicationInfo(packageName, 0)).toString() }
     } catch (_: PackageManager.NameNotFoundException) {
-        null
+        KNOWN_APP_LABELS[packageName]
     }
 
     override fun onShow(args: Bundle?, showFlags: Int) {
@@ -184,5 +186,15 @@ open class SetonVoiceInteractionSession internal constructor(
         ocr.close()
         windowOwner?.destroy()
         super.onDestroy()
+    }
+
+    private companion object {
+        val KNOWN_APP_LABELS = mapOf(
+            "org.readera" to "ReadEra",
+            "com.gitlab.mudlej.MjPdfReader" to "MJ PDF",
+            "org.telegram.messenger" to "Telegram",
+            "com.brave.browser" to "Brave",
+            "com.whatsapp" to "WhatsApp",
+        )
     }
 }
