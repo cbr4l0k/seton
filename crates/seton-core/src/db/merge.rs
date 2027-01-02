@@ -65,69 +65,75 @@ impl NoteRepository {
     /// Apply a batch atomically. Missing parents are retried on subsequent deliveries.
     pub async fn apply_remote_operations(&self, ops: &[Operation]) -> CoreResult<()> {
         let mut tx = self.begin_remote(None).await?;
-        let mut newest = None;
-        let mut changed_notes = std::collections::BTreeSet::new();
-        for op in ops {
-            match op.kind.as_str() {
-                "note_upsert" | "note_delete" | "context_upsert" | "context_delete"
-                | "tag_upsert" | "tag_rename" | "tag_delete" | "note_link_upsert"
-                | "note_link_delete" | "note_memory_review" => (),
-                _ if !op.critical => continue,
-                _ => {
-                    return Err(CoreError::Invalid(format!(
-                        "unsupported operation {}",
-                        op.kind
-                    )));
-                }
-            }
-            let clock = sync::parse_clock(&op.hlc)?;
-            let inserted = sqlx::query(
-                "INSERT INTO sync_history(op_id,hlc,kind,data) VALUES(?,?,?,?)
-                 ON CONFLICT(op_id) DO NOTHING",
-            )
-            .bind(&op.op_id)
-            .bind(&op.hlc)
-            .bind(&op.kind)
-            .bind(op.data.to_string())
-            .execute(&mut *tx)
-            .await?;
-            if inserted.rows_affected() > 0 {
-                newest = newest.max(Some(clock));
-                if op.kind == "note_upsert" {
-                    changed_notes.insert(
-                        op.data["note_id"]
-                            .as_str()
-                            .ok_or_else(|| CoreError::Invalid("missing note id".into()))?,
-                    );
-                }
-            }
-        }
-        if let Some((wall, counter)) = newest {
-            sqlx::query(
-                "UPDATE sync_state SET wall_ms=?1,counter=?2 WHERE (wall_ms,counter)<(?1,?2)",
-            )
-            .bind(wall)
-            .bind(counter)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query("INSERT INTO sync_tick DEFAULT VALUES")
-                .execute(&mut *tx)
-                .await?;
-            for id in changed_notes {
-                project_note(&mut tx, id).await?;
-            }
-            sqlx::raw_sql(include_str!("project_items.sql"))
-                .execute(&mut *tx)
-                .await?;
-            let live: Vec<(String, String)> = sqlx::query_as("SELECT id,body FROM live_notes")
-                .fetch_all(&mut *tx)
-                .await?;
-            for (id, body) in live {
-                upsert_note_search_index(&mut tx, &id, &body).await?;
-            }
-        }
+        apply_batch(&mut tx, ops).await?;
         sync::commit_remote(tx).await
     }
+}
+
+pub(super) async fn apply_batch(
+    tx: &mut Transaction<'_, Sqlite>,
+    ops: &[Operation],
+) -> CoreResult<()> {
+    let mut newest = None;
+    let mut changed_notes = std::collections::BTreeSet::new();
+    for op in ops {
+        match op.kind.as_str() {
+            "note_upsert" | "note_delete" | "context_upsert" | "context_delete" | "tag_upsert"
+            | "tag_rename" | "tag_delete" | "note_link_upsert" | "note_link_delete"
+            | "note_memory_review" => (),
+            _ if !op.critical => continue,
+            _ => {
+                return Err(CoreError::Invalid(format!(
+                    "unsupported operation {}",
+                    op.kind
+                )));
+            }
+        }
+        let clock = sync::parse_clock(&op.hlc)?;
+        let inserted = sqlx::query(
+            "INSERT INTO sync_history(op_id,hlc,kind,data) VALUES(?,?,?,?)
+                 ON CONFLICT(op_id) DO NOTHING",
+        )
+        .bind(&op.op_id)
+        .bind(&op.hlc)
+        .bind(&op.kind)
+        .bind(op.data.to_string())
+        .execute(&mut **tx)
+        .await?;
+        if inserted.rows_affected() > 0 {
+            newest = newest.max(Some(clock));
+            if op.kind == "note_upsert" {
+                changed_notes.insert(
+                    op.data["note_id"]
+                        .as_str()
+                        .ok_or_else(|| CoreError::Invalid("missing note id".into()))?,
+                );
+            }
+        }
+    }
+    if let Some((wall, counter)) = newest {
+        sqlx::query("UPDATE sync_state SET wall_ms=?1,counter=?2 WHERE (wall_ms,counter)<(?1,?2)")
+            .bind(wall)
+            .bind(counter)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("INSERT INTO sync_tick DEFAULT VALUES")
+            .execute(&mut **tx)
+            .await?;
+        for id in changed_notes {
+            project_note(tx, id).await?;
+        }
+        sqlx::raw_sql(include_str!("project_items.sql"))
+            .execute(&mut **tx)
+            .await?;
+        let live: Vec<(String, String)> = sqlx::query_as("SELECT id,body FROM live_notes")
+            .fetch_all(&mut **tx)
+            .await?;
+        for (id, body) in live {
+            upsert_note_search_index(tx, &id, &body).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn project_note(tx: &mut Transaction<'_, Sqlite>, id: &str) -> CoreResult<()> {

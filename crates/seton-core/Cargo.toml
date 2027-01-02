@@ -25,6 +25,7 @@ base64 = { version = "0.22", optional = true }
 chacha20poly1305 = "0.10"
 getrandom = "0.3"
 hkdf = "0.12"
+hex = "0.4"
 hmac = "0.12"
 percent-encoding = { version = "2", optional = true }
 roxmltree = { version = "0.21", optional = true }
@@ -52,7 +53,6 @@ dirs.workspace = true
 
 [dev-dependencies]
 bytes = "1"
-hex = "0.4"
 http = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
