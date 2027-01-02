@@ -17,6 +17,10 @@ interface SyncConfigStore {
     fun save(config: SyncConfig)
     fun load(): SyncConfig?
     fun isPaired(): Boolean
+
+    /** When this phone last synced with the paired mailbox. The core forgets it when it closes. */
+    fun lastSyncedAt(): String?
+    fun setLastSyncedAt(timestamp: String?)
     fun clear()
 }
 
@@ -127,6 +131,11 @@ class EncryptedSyncConfigStore(
 
     override fun isPaired(): Boolean = prefs.getBoolean(KEY_PAIRED, false)
 
+    override fun lastSyncedAt(): String? = prefs.getString(KEY_LAST_SYNCED_AT, null)
+
+    override fun setLastSyncedAt(timestamp: String?) =
+        prefs.edit().putString(KEY_LAST_SYNCED_AT, timestamp).apply()
+
     override fun clear() {
         prefs.edit().clear().commit()
         runCatching { cipher.deleteKey() }
@@ -147,6 +156,7 @@ class EncryptedSyncConfigStore(
         private const val KEY_CUSTOM_ROOT_CA_PEM = "custom_root_ca_pem"
         private const val KEY_SPKI_PIN_B64U = "spki_pin_b64u"
         private const val KEY_ALLOW_LOOPBACK_HTTP = "allow_loopback_http"
+        private const val KEY_LAST_SYNCED_AT = "last_synced_at"
         internal const val KEY_ENCRYPTED_SECRETS = "encrypted_secrets"
 
         private const val AUTH_NONE = "none"

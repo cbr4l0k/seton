@@ -34,6 +34,8 @@ import com.seton.app.ui.editor.EditorScreen
 import com.seton.app.ui.feed.FeedScreen
 import com.seton.app.ui.search.SearchScreen
 import com.seton.app.ui.settings.SettingsScreen
+import com.seton.app.ui.sync.PairScreen
+import com.seton.app.ui.sync.SyncScreen
 import com.seton.app.ui.tags.TagsScreen
 
 /**
@@ -52,6 +54,13 @@ internal enum class TopLevel(
 }
 
 private const val SETTINGS = "settings"
+private const val SYNC = "sync"
+private const val PAIR = "pair"
+
+/** Whether pairing opens on the details of the current server. */
+internal const val EDIT_SERVER = "edit"
+
+private const val PAIR_ROUTE = "$PAIR?$EDIT_SERVER={$EDIT_SERVER}"
 private const val EDITOR = "editor"
 
 /** Editor argument. Absent for a new note. */
@@ -118,7 +127,31 @@ fun SetonApp() {
                 )
             }
             composable(SETTINGS) {
-                SettingsScreen(onClose = { navController.popBackStack(SETTINGS, inclusive = true) })
+                SettingsScreen(
+                    onClose = { navController.popBackStack(SETTINGS, inclusive = true) },
+                    onPair = { navController.navigate(PAIR) { launchSingleTop = true } },
+                    onOpenSync = { navController.navigate(SYNC) { launchSingleTop = true } },
+                )
+            }
+            composable(SYNC) {
+                SyncScreen(
+                    onClose = { navController.popBackStack(SYNC, inclusive = true) },
+                    onPair = { navController.navigate(PAIR) { launchSingleTop = true } },
+                    onEditServer = { navController.navigate("$PAIR?$EDIT_SERVER=true") { launchSingleTop = true } },
+                )
+            }
+            composable(
+                PAIR_ROUTE,
+                arguments = listOf(navArgument(EDIT_SERVER) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                }),
+            ) {
+                PairScreen(
+                    onClose = { navController.popBackStack(PAIR_ROUTE, inclusive = true) },
+                    // The sync screen runs the first sync. Back from it goes to Settings.
+                    onPaired = { navController.navigate(SYNC) { popUpTo(SETTINGS) } },
+                )
             }
             composable(
                 EDITOR_ROUTE,

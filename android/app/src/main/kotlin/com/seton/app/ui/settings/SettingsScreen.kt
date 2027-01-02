@@ -27,21 +27,28 @@ import com.seton.app.ui.assistant.AssistantSetup
 import com.seton.app.ui.assistant.AssistantViewModel
 import com.seton.app.ui.media.MediaSessionSetup
 import com.seton.app.ui.media.MediaSessionViewModel
+import com.seton.app.ui.sync.SyncSetup
+import com.seton.app.ui.sync.SyncViewModel
 
 /** Each setting is a card in the column. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onClose: () -> Unit,
+    onPair: () -> Unit,
+    onOpenSync: () -> Unit,
     assistant: AssistantViewModel = viewModel(factory = AssistantViewModel.Factory),
     media: MediaSessionViewModel = viewModel(factory = MediaSessionViewModel.Factory),
+    sync: SyncViewModel = viewModel(factory = SyncViewModel.Factory),
 ) {
     val assistantActive by assistant.active.collectAsStateWithLifecycle()
     val batteryUnrestricted by assistant.batteryUnrestricted.collectAsStateWithLifecycle()
     val mediaEnabled by media.enabled.collectAsStateWithLifecycle()
+    val syncState by sync.state.collectAsStateWithLifecycle()
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         assistant.refresh()
         media.refresh()
+        sync.refresh()
     }
 
     Scaffold(
@@ -65,6 +72,7 @@ fun SettingsScreen(
             AssistantSetup(assistantActive, batteryUnrestricted)
             // Closer to the card it is about than to the next one.
             Supporting(R.string.assistant_without, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp))
+            SyncSetup(syncState, onPair, onOpenSync)
             MediaSessionSetup(mediaEnabled)
         }
     }
