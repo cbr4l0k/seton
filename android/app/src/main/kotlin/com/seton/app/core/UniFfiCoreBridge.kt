@@ -16,11 +16,18 @@ import uniffi.seton_mobile.MobileCoreInterface
 import uniffi.seton_mobile.MobileException
 import uniffi.seton_mobile.NoteDetail as FfiNoteDetail
 import uniffi.seton_mobile.NoteSearchResult as FfiNoteSearchResult
+import uniffi.seton_mobile.ParsedPairingPayload as FfiParsedPairingPayload
 import uniffi.seton_mobile.RecentNote as FfiRecentNote
 import uniffi.seton_mobile.SaveNoteInput as FfiSaveNoteInput
+import uniffi.seton_mobile.SyncBackend as FfiSyncBackend
+import uniffi.seton_mobile.SyncConfiguration as FfiSyncConfiguration
 import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
+import uniffi.seton_mobile.SyncStatusInfo as FfiSyncStatusInfo
+import uniffi.seton_mobile.SyncTickResult as FfiSyncTickResult
 import uniffi.seton_mobile.TextContextRelationship
+import uniffi.seton_mobile.WebDavAuth as FfiWebDavAuth
 import uniffi.seton_mobile.extractInlineTags
+import uniffi.seton_mobile.parsePairingPayload as ffiParsePairingPayload
 import uniffi.seton_mobile.rankTextContextSuggestions
 
 /**
@@ -136,10 +143,7 @@ class UniFfiCoreBridge internal constructor(
     override suspend fun inlineTags(body: String): List<String> = extractInlineTags(body)
 
     override suspend fun syncState(): SyncState = guarded {
-        when (mobile.syncStatus()) {
-            FfiSyncStatus.UNPAIRED -> SyncState.Unpaired
-            FfiSyncStatus.STOPPED -> SyncState.Stopped
-        }
+        toSyncState(mobile.syncStatus())
     }
 
     override suspend fun startSync() = guarded {
@@ -149,6 +153,26 @@ class UniFfiCoreBridge internal constructor(
 
     override suspend fun stopSync() = guarded {
         mobile.stopSync()
+    }
+
+    override suspend fun parsePairingPayload(raw: String): ParsedPairingPayload = guarded {
+        toParsedPairingPayload(ffiParsePairingPayload(raw))
+    }
+
+    override suspend fun configureSync(config: SyncConfig): SyncStatusInfo = guarded {
+        toSyncStatusInfo(mobile.configureSync(toFfiSyncConfiguration(config)))
+    }
+
+    override suspend fun syncNow(): SyncTickResult = guarded {
+        toSyncTickResult(mobile.syncNow())
+    }
+
+    override suspend fun getSyncStatus(): SyncStatusInfo = guarded {
+        toSyncStatusInfo(mobile.getSyncStatus())
+    }
+
+    override suspend fun unpairSync() = guarded {
+        mobile.unpairSync()
     }
 
     override suspend fun shutdown() = guarded {
@@ -288,6 +312,76 @@ class UniFfiCoreBridge internal constructor(
                 )
             }
 
+        private fun toSyncState(status: FfiSyncStatus): SyncState = when (status) {
+            FfiSyncStatus.UNPAIRED -> SyncState.Unpaired
+            FfiSyncStatus.STOPPED -> SyncState.Stopped
+            FfiSyncStatus.RUNNING -> SyncState.Running
+        }
+
+        private fun toSyncBackend(backend: FfiSyncBackend): SyncBackend = when (backend) {
+            FfiSyncBackend.RELAY -> SyncBackend.Relay
+            FfiSyncBackend.WEB_DAV -> SyncBackend.WebDav
+        }
+
+        private fun toFfiSyncBackend(backend: SyncBackend): FfiSyncBackend = when (backend) {
+            SyncBackend.Relay -> FfiSyncBackend.RELAY
+            SyncBackend.WebDav -> FfiSyncBackend.WEB_DAV
+        }
+
+        private fun toParsedPairingPayload(value: FfiParsedPairingPayload): ParsedPairingPayload =
+            ParsedPairingPayload(
+                backend = toSyncBackend(value.backend),
+                serverUrl = value.serverUrl,
+                mailboxId = value.mailboxId,
+                secretB64u = value.secretB64u,
+                keyEpoch = value.keyEpoch.toInt(),
+                spkiPinB64u = value.spkiPinB64u,
+            )
+
+        private fun toFfiSyncConfiguration(config: SyncConfig): FfiSyncConfiguration {
+            if (config.keyEpoch <= 0) {
+                throw SetonCoreException.Invalid("keyEpoch must be >= 1")
+            }
+            val auth = when (val a = config.webDavAuth) {
+                WebDavAuth.None -> FfiWebDavAuth.None
+                is WebDavAuth.Basic -> FfiWebDavAuth.Basic(a.username, a.password)
+                is WebDavAuth.Bearer -> FfiWebDavAuth.Bearer(a.token)
+            }
+            return FfiSyncConfiguration(
+                backend = toFfiSyncBackend(config.backend),
+                serverUrl = config.serverUrl,
+                mailboxId = config.mailboxId,
+                secretB64u = config.secretB64u,
+                keyEpoch = config.keyEpoch.toUInt(),
+                webdavAuth = auth,
+                customRootCaPem = config.customRootCaPem,
+                spkiPinB64u = config.spkiPinB64u,
+                allowInsecureLoopbackHttp = config.allowInsecureLoopbackHttp,
+            )
+        }
+
+        private fun toSyncTickResult(result: FfiSyncTickResult): SyncTickResult = SyncTickResult(
+            pushed = result.pushed.toLong(),
+            pulled = result.pulled.toLong(),
+            conflicts = result.conflicts.toLong(),
+            trimmed = result.trimmed.toLong(),
+            lastSyncedAt = result.lastSyncedAt,
+        )
+
+        private fun toSyncStatusInfo(info: FfiSyncStatusInfo): SyncStatusInfo = SyncStatusInfo(
+            state = toSyncState(info.state),
+            paired = info.paired,
+            enabled = info.enabled,
+            deviceId = info.deviceId,
+            mailboxId = info.mailboxId,
+            backend = info.backend?.let(::toSyncBackend),
+            serverUrl = info.serverUrl,
+            pendingOutboxCount = info.pendingOutboxCount.toLong(),
+            unresolvedConflictCount = info.unresolvedConflictCount.toLong(),
+            lastSyncedAt = info.lastSyncedAt,
+            lastError = info.lastError,
+        )
+
         private fun parseTimestamp(raw: String): Instant =
             OffsetDateTime.parse(raw).toInstant()
 
@@ -298,6 +392,12 @@ class UniFfiCoreBridge internal constructor(
                 throw SetonCoreException.NotFound(e.message ?: "Not found")
             } catch (e: MobileException.Invalid) {
                 throw SetonCoreException.Invalid(e.message ?: "Invalid input")
+            } catch (e: MobileException.SyncTransient) {
+                throw SetonCoreException.SyncTransient(e.message ?: "Transient sync error", e)
+            } catch (e: MobileException.SyncUnauthorized) {
+                throw SetonCoreException.SyncUnauthorized(e.message ?: "Sync authentication failed", e)
+            } catch (e: MobileException.SyncPermanent) {
+                throw SetonCoreException.SyncPermanent(e.message ?: "Sync error", e)
             } catch (e: MobileException) {
                 throw SetonCoreException.Internal(e.message ?: "Core error", e)
             } catch (e: DateTimeParseException) {

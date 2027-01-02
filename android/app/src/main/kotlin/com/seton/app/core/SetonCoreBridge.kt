@@ -78,5 +78,35 @@ interface SetonCoreBridge {
 
     suspend fun stopSync()
 
+    /** Parses a `seton-sync://v1?...` pairing URI without touching storage or network. */
+    suspend fun parsePairingPayload(raw: String): ParsedPairingPayload =
+        throw SetonCoreException.Invalid("Pairing is not supported by this bridge")
+
+    /** Configures sync in core without performing network I/O. */
+    suspend fun configureSync(config: SyncConfig): SyncStatusInfo =
+        throw SetonCoreException.Invalid("Sync configuration is not supported by this bridge")
+
+    /** Executes one sync tick against the configured transport. */
+    suspend fun syncNow(): SyncTickResult =
+        throw SetonCoreException.Invalid("Sync is not configured")
+
+    /** Reads local sync status without touching the network. */
+    suspend fun getSyncStatus(): SyncStatusInfo = SyncStatusInfo(
+        state = SyncState.Unpaired,
+        paired = false,
+        enabled = false,
+        deviceId = "",
+        mailboxId = null,
+        backend = null,
+        serverUrl = null,
+        pendingOutboxCount = 0L,
+        unresolvedConflictCount = 0L,
+        lastSyncedAt = null,
+        lastError = null,
+    )
+
+    /** Clears sync configuration, outbox, and mailbox binding. */
+    suspend fun unpairSync() = Unit
+
     suspend fun shutdown()
 }

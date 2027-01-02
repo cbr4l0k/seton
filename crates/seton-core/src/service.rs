@@ -229,6 +229,27 @@ impl Core {
             .map_err(|err| CoreError::Runtime(format!("sync task join error: {err}")))?
     }
 
+    pub async fn sync_local_status(&self) -> CoreResult<crate::SyncLocalStatus> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.sync_local_status().await })
+            .await
+    }
+
+    pub async fn set_sync_enabled(&self, enabled: bool) -> CoreResult<()> {
+        let repo = self.inner.repository.clone();
+        self.run_on_tokio(async move { repo.set_sync_enabled(enabled).await })
+            .await
+    }
+
+    pub async fn unpair_sync(&self) -> CoreResult<()> {
+        let inner = self.inner.clone();
+        self.run_on_tokio(async move {
+            let _guard = inner.sync_lock.lock().await;
+            inner.repository.unpair_sync().await
+        })
+        .await
+    }
+
     pub async fn list_recent_notes(&self, limit: u32) -> CoreResult<Vec<RecentNote>> {
         let repo = self.inner.repository.clone();
         self.run_on_tokio(async move { repo.list_recent_notes(limit.into()).await })

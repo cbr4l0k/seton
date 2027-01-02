@@ -22,8 +22,12 @@ import uniffi.seton_mobile.NoteSearchResult
 import uniffi.seton_mobile.RecentNote as FfiRecentNote
 import uniffi.seton_mobile.ReviewNotes
 import uniffi.seton_mobile.SaveNoteInput as FfiSaveNoteInput
+import uniffi.seton_mobile.SyncBackend as FfiSyncBackend
+import uniffi.seton_mobile.SyncConfiguration as FfiSyncConfiguration
 import uniffi.seton_mobile.SyncNote
 import uniffi.seton_mobile.SyncStatus as FfiSyncStatus
+import uniffi.seton_mobile.SyncStatusInfo as FfiSyncStatusInfo
+import uniffi.seton_mobile.SyncTickResult as FfiSyncTickResult
 import uniffi.seton_mobile.TextContextRelationship
 import uniffi.seton_mobile.Utf16Range
 import uniffi.seton_mobile.WorkspaceBootstrap
@@ -267,6 +271,47 @@ class UniFfiCoreBridgeTest {
         fake.nextError = MobileException.Database("disk full")
         val internal = runCatching { bridge.listRecentNotes(5) }
         assertThrows(SetonCoreException.Internal::class.java) { internal.getOrThrow() }
+
+        fake.nextError = MobileException.SyncTransient("timeout")
+        val transientErr = runCatching { bridge.syncNow() }
+        assertThrows(SetonCoreException.SyncTransient::class.java) { transientErr.getOrThrow() }
+
+        fake.nextError = MobileException.SyncUnauthorized("bad token")
+        val authErr = runCatching { bridge.syncNow() }
+        assertThrows(SetonCoreException.SyncUnauthorized::class.java) { authErr.getOrThrow() }
+
+        fake.nextError = MobileException.SyncPermanent("corrupt")
+        val permErr = runCatching { bridge.syncNow() }
+        assertThrows(SetonCoreException.SyncPermanent::class.java) { permErr.getOrThrow() }
+    }
+
+    @Test
+    fun mapsSyncConfigureTickStatusAndUnpair() = runTest {
+        val fake = FakeMobileCore()
+        val bridge = UniFfiCoreBridge(fake)
+
+        val status = bridge.configureSync(
+            SyncConfig(
+                backend = SyncBackend.WebDav,
+                serverUrl = "https://dav.example.com",
+                mailboxId = "0123456789abcdef0123456789abcdef",
+                secretB64u = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                keyEpoch = 1,
+                webDavAuth = WebDavAuth.Basic("alice", "secret"),
+            )
+        )
+        assertTrue(status.paired)
+        assertEquals(SyncState.Running, status.state)
+        assertEquals(SyncBackend.WebDav, status.backend)
+        assertEquals(SyncState.Running, bridge.syncState())
+
+        val tick = bridge.syncNow()
+        assertEquals(2L, tick.pushed)
+        assertEquals(3L, tick.pulled)
+
+        bridge.unpairSync()
+        assertEquals(SyncState.Unpaired, bridge.syncState())
+        assertTrue(!bridge.getSyncStatus().paired)
     }
 
     private class FakeMobileCore : MobileCoreInterface, AutoCloseable {
@@ -434,6 +479,55 @@ class UniFfiCoreBridgeTest {
         }
 
         override fun triggerSync(): FfiSyncStatus = syncStatus()
+
+        private var configuredBackend: FfiSyncBackend? = null
+        private var configuredUrl: String? = null
+        private var configuredMailbox: String? = null
+
+        override suspend fun configureSync(config: FfiSyncConfiguration): FfiSyncStatusInfo {
+            checkError()
+            configuredBackend = config.backend
+            configuredUrl = config.serverUrl
+            configuredMailbox = config.mailboxId
+            status = FfiSyncStatus.RUNNING
+            return getSyncStatus()
+        }
+
+        override suspend fun syncNow(): FfiSyncTickResult {
+            checkError()
+            return FfiSyncTickResult(
+                pushed = 2uL,
+                pulled = 3uL,
+                conflicts = 0uL,
+                trimmed = 1uL,
+                lastSyncedAt = "2026-01-02T05:00:00Z",
+            )
+        }
+
+        override suspend fun getSyncStatus(): FfiSyncStatusInfo {
+            checkError()
+            return FfiSyncStatusInfo(
+                state = status,
+                paired = configuredBackend != null,
+                enabled = configuredBackend != null,
+                deviceId = "device-1",
+                mailboxId = configuredMailbox,
+                backend = configuredBackend,
+                serverUrl = configuredUrl,
+                pendingOutboxCount = 0uL,
+                unresolvedConflictCount = 0uL,
+                lastSyncedAt = null,
+                lastError = null,
+            )
+        }
+
+        override suspend fun unpairSync() {
+            checkError()
+            configuredBackend = null
+            configuredUrl = null
+            configuredMailbox = null
+            status = FfiSyncStatus.UNPAIRED
+        }
 
         override fun shutdown() {
             shutDown = true

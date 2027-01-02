@@ -142,9 +142,75 @@ internal fun List<TagPair>.related(): Map<String, List<String>> =
 
 enum class SyncState { Unpaired, Stopped, Running }
 
+enum class SyncBackend { Relay, WebDav }
+
+sealed interface WebDavAuth {
+    data object None : WebDavAuth
+
+    data class Basic(val username: String, val password: String) : WebDavAuth {
+        override fun toString(): String = "WebDavAuth.Basic(username=$username, password=[REDACTED])"
+    }
+
+    data class Bearer(val token: String) : WebDavAuth {
+        override fun toString(): String = "WebDavAuth.Bearer(token=[REDACTED])"
+    }
+}
+
+data class ParsedPairingPayload(
+    val backend: SyncBackend,
+    val serverUrl: String,
+    val mailboxId: String,
+    val secretB64u: String,
+    val keyEpoch: Int,
+    val spkiPinB64u: String? = null,
+) {
+    override fun toString(): String =
+        "ParsedPairingPayload(backend=$backend, serverUrl=$serverUrl, mailboxId=$mailboxId, secretB64u=[REDACTED], keyEpoch=$keyEpoch, spkiPinB64u=$spkiPinB64u)"
+}
+
+data class SyncConfig(
+    val backend: SyncBackend,
+    val serverUrl: String,
+    val mailboxId: String,
+    val secretB64u: String,
+    val keyEpoch: Int = 1,
+    val webDavAuth: WebDavAuth = WebDavAuth.None,
+    val customRootCaPem: String? = null,
+    val spkiPinB64u: String? = null,
+    val allowInsecureLoopbackHttp: Boolean = false,
+) {
+    override fun toString(): String =
+        "SyncConfig(backend=$backend, serverUrl=$serverUrl, mailboxId=$mailboxId, secretB64u=[REDACTED], keyEpoch=$keyEpoch, webDavAuth=$webDavAuth, hasCustomCa=${!customRootCaPem.isNullOrBlank()}, hasSpkiPin=${!spkiPinB64u.isNullOrBlank()})"
+}
+
+data class SyncTickResult(
+    val pushed: Long,
+    val pulled: Long,
+    val conflicts: Long,
+    val trimmed: Long,
+    val lastSyncedAt: String,
+)
+
+data class SyncStatusInfo(
+    val state: SyncState,
+    val paired: Boolean,
+    val enabled: Boolean,
+    val deviceId: String,
+    val mailboxId: String?,
+    val backend: SyncBackend?,
+    val serverUrl: String?,
+    val pendingOutboxCount: Long,
+    val unresolvedConflictCount: Long,
+    val lastSyncedAt: String?,
+    val lastError: String?,
+)
+
 sealed class SetonCoreException(message: String, cause: Throwable? = null) :
     Exception(message, cause) {
     class NotFound(message: String) : SetonCoreException(message)
     class Invalid(message: String) : SetonCoreException(message)
+    class SyncTransient(message: String, cause: Throwable? = null) : SetonCoreException(message, cause)
+    class SyncUnauthorized(message: String, cause: Throwable? = null) : SetonCoreException(message, cause)
+    class SyncPermanent(message: String, cause: Throwable? = null) : SetonCoreException(message, cause)
     class Internal(message: String, cause: Throwable? = null) : SetonCoreException(message, cause)
 }

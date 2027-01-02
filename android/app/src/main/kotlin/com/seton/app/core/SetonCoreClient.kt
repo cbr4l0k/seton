@@ -66,6 +66,18 @@ class SetonCoreClient(
         if (syncState() == SyncState.Running) stopSync()
     }
 
+    suspend fun parsePairingPayload(raw: String): ParsedPairingPayload =
+        call { parsePairingPayload(raw) }
+
+    suspend fun configureSync(config: SyncConfig): SyncStatusInfo =
+        call { configureSync(config) }
+
+    suspend fun syncNow(): SyncTickResult = call { syncNow() }
+
+    suspend fun getSyncStatus(): SyncStatusInfo = call { getSyncStatus() }
+
+    suspend fun unpairSync() = call { unpairSync() }
+
     /** Closes the core. A later call opens it again. */
     suspend fun shutdown() = withContext(dispatcher) {
         lifecycle.withLock {

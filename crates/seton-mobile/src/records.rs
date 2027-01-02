@@ -407,3 +407,72 @@ impl From<seton_core::ReviewNotes> for ReviewNotes {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SyncBackend {
+    Relay,
+    WebDav,
+}
+
+impl From<seton_core::Backend> for SyncBackend {
+    fn from(backend: seton_core::Backend) -> Self {
+        match backend {
+            seton_core::Backend::Relay => Self::Relay,
+            seton_core::Backend::WebDav => Self::WebDav,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ParsedPairingPayload {
+    pub backend: SyncBackend,
+    pub server_url: String,
+    pub mailbox_id: String,
+    pub secret_b64u: String,
+    pub key_epoch: u32,
+    pub spki_pin_b64u: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum WebDavAuth {
+    None,
+    Basic { username: String, password: String },
+    Bearer { token: String },
+}
+
+#[derive(Clone, uniffi::Record)]
+pub struct SyncConfiguration {
+    pub backend: SyncBackend,
+    pub server_url: String,
+    pub mailbox_id: String,
+    pub secret_b64u: String,
+    pub key_epoch: u32,
+    pub webdav_auth: WebDavAuth,
+    pub custom_root_ca_pem: Option<String>,
+    pub spki_pin_b64u: Option<String>,
+    pub allow_insecure_loopback_http: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncTickResult {
+    pub pushed: u64,
+    pub pulled: u64,
+    pub conflicts: u64,
+    pub trimmed: u64,
+    pub last_synced_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct SyncStatusInfo {
+    pub state: crate::SyncStatus,
+    pub paired: bool,
+    pub enabled: bool,
+    pub device_id: String,
+    pub mailbox_id: Option<String>,
+    pub backend: Option<SyncBackend>,
+    pub server_url: Option<String>,
+    pub pending_outbox_count: u64,
+    pub unresolved_conflict_count: u64,
+    pub last_synced_at: Option<String>,
+    pub last_error: Option<String>,
+}

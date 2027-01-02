@@ -354,3 +354,157 @@ fn review_assignment_checks_revision_and_preserves_managed_images() {
         );
     });
 }
+
+#[test]
+fn parse_pairing_payload_validates_relay_and_webdav_uris() {
+    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes in base64url no-pad
+    let fp = "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI"; // 32 0x42 bytes in base64url no-pad
+    let mailbox = "0123456789abcdef0123456789abcdef";
+
+    let relay_uri = format!(
+        "  seton-sync://v1?b=relay&u=https%3A%2F%2Frelay.example.com&m={mailbox}&s={secret}&e=2&fp={fp} \n"
+    );
+    let parsed = parse_pairing_payload(relay_uri).unwrap();
+    assert_eq!(parsed.backend, SyncBackend::Relay);
+    assert_eq!(parsed.server_url, "https://relay.example.com/");
+    assert_eq!(parsed.mailbox_id, mailbox);
+    assert_eq!(parsed.secret_b64u, secret);
+    assert_eq!(parsed.key_epoch, 2);
+    assert_eq!(parsed.spki_pin_b64u.as_deref(), Some(fp));
+
+    let dav_uri = format!(
+        "seton-sync://v1?b=webdav&u=https%3A%2F%2Fdav.example.com%2Fremote.php%2Fdav&m={mailbox}&s={secret}&e=1"
+    );
+    let parsed_dav = parse_pairing_payload(dav_uri).unwrap();
+    assert_eq!(parsed_dav.backend, SyncBackend::WebDav);
+    assert_eq!(parsed_dav.spki_pin_b64u, None);
+
+    // Reject http://, wrong scheme, bad mailbox, bad secret, missing fields.
+    assert!(matches!(
+        parse_pairing_payload(format!(
+            "seton-sync://v1?b=relay&u=http%3A%2F%2Frelay.example.com&m={mailbox}&s={secret}&e=1"
+        )),
+        Err(MobileError::Invalid { .. })
+    ));
+    assert!(matches!(
+        parse_pairing_payload("https://example.com".into()),
+        Err(MobileError::Invalid { .. })
+    ));
+    assert!(matches!(
+        parse_pairing_payload(format!(
+            "seton-sync://v1?b=relay&u=https%3A%2F%2Frelay.example.com&m=bad&s={secret}&e=1"
+        )),
+        Err(MobileError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn sync_bindings_configure_status_transient_error_and_unpair() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = MobileCore::start_with_paths(dir.path().display().to_string()).unwrap();
+    let secret = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string();
+    let mailbox = "0123456789abcdef0123456789abcdef".to_string();
+
+    block_on(async {
+        // Before pairing: saving a note must NOT enqueue anything into sync_outbox.
+        let note = core.save_note(input(None, "offline note")).await.unwrap();
+        let status = core.get_sync_status().await.unwrap();
+        assert!(!status.paired);
+        assert!(!status.enabled);
+        assert!(!status.device_id.is_empty());
+        assert_eq!(status.mailbox_id, None);
+        assert_eq!(status.pending_outbox_count, 0);
+        assert_eq!(status.unresolved_conflict_count, 0);
+        assert_eq!(status.last_synced_at, None);
+
+        // sync_now while unpaired fails with Invalid without network activity.
+        assert!(matches!(
+            core.sync_now().await,
+            Err(MobileError::Invalid { .. })
+        ));
+
+        // Non-https non-loopback URL is rejected at configure time.
+        let bad_cfg = SyncConfiguration {
+            backend: SyncBackend::Relay,
+            server_url: "http://relay.example.com".into(),
+            mailbox_id: mailbox.clone(),
+            secret_b64u: secret.clone(),
+            key_epoch: 1,
+            webdav_auth: WebDavAuth::None,
+            custom_root_ca_pem: None,
+            spki_pin_b64u: None,
+            allow_insecure_loopback_http: false,
+        };
+        assert!(matches!(
+            core.configure_sync(bad_cfg).await,
+            Err(MobileError::Invalid { .. })
+        ));
+
+        // Valid WebDAV config configures cleanly without touching the network.
+        let dav_cfg = SyncConfiguration {
+            backend: SyncBackend::WebDav,
+            server_url: "https://dav.example.com/seton".into(),
+            mailbox_id: mailbox.clone(),
+            secret_b64u: secret.clone(),
+            key_epoch: 1,
+            webdav_auth: WebDavAuth::Basic {
+                username: "alice".into(),
+                password: "app-password".into(),
+            },
+            custom_root_ca_pem: None,
+            spki_pin_b64u: None,
+            allow_insecure_loopback_http: false,
+        };
+        let paired_status = core.configure_sync(dav_cfg).await.unwrap();
+        assert!(paired_status.paired);
+        assert!(paired_status.enabled);
+        assert_eq!(paired_status.state, SyncStatus::Running);
+        assert_eq!(paired_status.backend, Some(SyncBackend::WebDav));
+        assert_eq!(
+            paired_status.server_url.as_deref(),
+            Some("https://dav.example.com/seton")
+        );
+        assert_eq!(paired_status.mailbox_id.as_deref(), Some(mailbox.as_str()));
+
+        // Saving a note after pairing enqueues into sync_outbox.
+        core.save_note(input(None, "paired note")).await.unwrap();
+        let after_save = core.get_sync_status().await.unwrap();
+        assert!(after_save.pending_outbox_count > 0);
+
+        // Configure a Relay pointing to an unused loopback port so sync_now returns SyncTransient.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let relay_cfg = SyncConfiguration {
+            backend: SyncBackend::Relay,
+            server_url: format!("http://127.0.0.1:{closed_port}"),
+            mailbox_id: mailbox.clone(),
+            secret_b64u: secret.clone(),
+            key_epoch: 1,
+            webdav_auth: WebDavAuth::None,
+            custom_root_ca_pem: None,
+            spki_pin_b64u: None,
+            allow_insecure_loopback_http: true,
+        };
+        core.configure_sync(relay_cfg).await.unwrap();
+        let err = core.sync_now().await.unwrap_err();
+        assert!(
+            matches!(err, MobileError::SyncTransient { .. }),
+            "expected SyncTransient for closed loopback port, got: {err:?}"
+        );
+        let after_err = core.get_sync_status().await.unwrap();
+        assert!(after_err.last_error.is_some());
+
+        // Unpair clears sync config, disables outbox, clears pending outbox, keeps local notes.
+        core.unpair_sync().await.unwrap();
+        let unpaired = core.get_sync_status().await.unwrap();
+        assert!(!unpaired.paired);
+        assert!(!unpaired.enabled);
+        assert_eq!(unpaired.state, SyncStatus::Unpaired);
+        assert_eq!(unpaired.backend, None);
+        assert_eq!(unpaired.mailbox_id, None);
+        assert_eq!(unpaired.pending_outbox_count, 0);
+        assert_eq!(unpaired.last_error, None);
+        assert_eq!(core.get_note(note.id).await.unwrap().body, "offline note");
+    });
+}
