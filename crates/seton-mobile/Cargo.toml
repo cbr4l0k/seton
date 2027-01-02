@@ -8,11 +8,14 @@ license.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+base64 = "0.22"
 chrono.workspace = true
+hex = "0.4"
 sha2.workspace = true
-seton-core = { path = "../seton-core", default-features = false }
+seton-core = { path = "../seton-core", default-features = false, features = ["sync-net"] }
 thiserror.workspace = true
 uniffi = "0.33"
+zeroize = "1"
 
 [dev-dependencies]
 tempfile.workspace = true

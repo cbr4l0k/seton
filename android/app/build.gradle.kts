@@ -625,6 +625,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     // UniFFI's Kotlin bindings call Rust through JNA; the AAR carries its native libraries.
     implementation(libs.jna) { artifact { type = "aar" } }
@@ -643,5 +644,6 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.androidx.test.core)
     testImplementation(libs.androidx.test.junit)
+    testImplementation(libs.androidx.work.testing)
     testImplementation(libs.robolectric)
 }

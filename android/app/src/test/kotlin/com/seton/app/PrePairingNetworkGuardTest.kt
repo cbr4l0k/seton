@@ -70,18 +70,20 @@ class PrePairingNetworkGuardTest {
                     app = activity.application as SetonApplication
                 }
 
-                // Manifest must not hold network permissions before sync ships.
+                // Network permissions are declared for optional encrypted sync, but
+                // the app must remain 100% offline with zero scheduled work before pairing.
                 assertEquals(
-                    PackageManager.PERMISSION_DENIED,
+                    PackageManager.PERMISSION_GRANTED,
                     app.packageManager.checkPermission(Manifest.permission.INTERNET, app.packageName),
                 )
                 assertEquals(
-                    PackageManager.PERMISSION_DENIED,
+                    PackageManager.PERMISSION_GRANTED,
                     app.packageManager.checkPermission(
                         Manifest.permission.ACCESS_NETWORK_STATE,
                         app.packageName,
                     ),
                 )
+                assertTrue("App must start unpaired", !app.container.syncManager.isPaired())
 
                 // Exercise foreground/background process lifecycle and note CRUD while unpaired.
                 val processOwner = ProcessLifecycleOwner.get()

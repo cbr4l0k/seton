@@ -71,11 +71,16 @@ class AppTest {
     }
 
     @Test
-    fun cannotUseTheNetwork() {
+    fun staysUnpairedByDefaultWithSyncPermissionsDeclared() {
         assertEquals(
-            PackageManager.PERMISSION_DENIED,
+            PackageManager.PERMISSION_GRANTED,
             app.packageManager.checkPermission(Manifest.permission.INTERNET, app.packageName),
         )
+        assertEquals(
+            PackageManager.PERMISSION_GRANTED,
+            app.packageManager.checkPermission(Manifest.permission.ACCESS_NETWORK_STATE, app.packageName),
+        )
+        assertEquals(false, app.container.syncManager.isPaired())
     }
 
     private fun write(text: String) {

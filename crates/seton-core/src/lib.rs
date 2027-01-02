@@ -55,4 +55,5 @@ pub use service::{
 pub mod pairing;
 pub use db::snapshot::client::{SyncClient, SyncSummary};
 pub use db::snapshot::SnapshotError as SyncError;
+pub use db::sync::SyncLocalStatus;
 pub use pairing::{Backend, PairingPayload};
