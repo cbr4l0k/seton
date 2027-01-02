@@ -1,0 +1,30 @@
+[package]
+name = "seton-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Lightweight self-hosted blind-storage HTTP relay server for Seton encrypted sync"
+
+[dependencies]
+axum = "0.8"
+bytes = "1"
+clap = { version = "4", features = ["derive", "env"] }
+hex = "0.4"
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle = "2"
+thiserror.workspace = true
+tokio = { version = "1.50.0", features = ["macros", "rt-multi-thread", "fs", "time", "sync", "net", "signal"] }
+
+[dev-dependencies]
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rcgen = "0.13"
+reqwest.workspace = true
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+seton-core = { path = "../seton-core", features = ["sync-net"] }
+tempfile.workspace = true
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tower = "0.5"
