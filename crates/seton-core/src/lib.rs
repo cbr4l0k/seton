@@ -51,3 +51,8 @@ pub use service::{
     Core, CoreEvent, CoreOptions, DEFAULT_DAY_FILTER_LIMIT, DEFAULT_GRAPH_FILTER_LIMIT,
     DEFAULT_RECENT_LIMIT, DEFAULT_REVIEW_FILTER_LIMIT, DEFAULT_SEARCH_LIMIT,
 };
+
+pub mod pairing;
+pub use db::snapshot::client::{SyncClient, SyncSummary};
+pub use db::snapshot::SnapshotError as SyncError;
+pub use pairing::{Backend, PairingPayload};
