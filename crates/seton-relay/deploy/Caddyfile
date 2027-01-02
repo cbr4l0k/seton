@@ -1,0 +1,27 @@
+# Example Caddyfile for terminating TLS in front of seton-relay.
+# Replace sync.example.com with your domain (Caddy obtains Let's Encrypt TLS automatically).
+#
+# For a private LAN/Tailscale host without public DNS, replace the site address with your
+# internal hostname and add `tls internal` (then import Caddy's root CA or pin its SPKI
+# fingerprint in Seton's sync settings).
+
+sync.example.com {
+	encode zstd gzip
+
+	# Match SETON_RELAY_MAX_ITEM_BYTES (default 16 MiB).
+	request_body {
+		max_size 16MB
+	}
+
+	reverse_proxy 127.0.0.1:8080 {
+		header_up X-Real-IP {remote_host}
+		health_uri /healthz
+		health_interval 30s
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+}

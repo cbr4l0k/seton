@@ -1,0 +1,59 @@
+[Unit]
+Description=Seton Encrypted Sync Relay Server
+Documentation=https://github.com/cbr4l0k/seton
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/seton-relay
+
+# Bind only on loopback; terminate TLS in Caddy or nginx on the same host.
+Environment=SETON_RELAY_LISTEN=127.0.0.1:8080
+Environment=SETON_RELAY_DATA_DIR=/var/lib/seton-relay
+Environment=SETON_RELAY_MAX_ITEM_BYTES=16777216
+Environment=SETON_RELAY_MAX_MAILBOX_BYTES=536870912
+Environment=SETON_RELAY_IP_RPS=30
+Environment=SETON_RELAY_IP_BURST=60
+Environment=SETON_RELAY_MAILBOX_RPS=30
+Environment=SETON_RELAY_MAILBOX_BURST=60
+Environment=SETON_RELAY_ALLOW_REGISTRATION=true
+Environment=SETON_RELAY_TRUST_PROXY_HEADERS=true
+# Optional: disable open registration and load pre-provisioned mailboxes:
+# Environment=SETON_RELAY_ALLOW_REGISTRATION=false
+# Environment=SETON_RELAY_AUTH_FILE=/etc/seton-relay/mailboxes.auth
+
+# Process & filesystem hardening
+DynamicUser=yes
+StateDirectory=seton-relay
+StateDirectoryMode=0700
+ConfigurationDirectory=seton-relay
+ConfigurationDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+
+[Install]
+WantedBy=multi-user.target

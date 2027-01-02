@@ -4,6 +4,10 @@
 pub mod conformance;
 pub mod memory;
 #[cfg(feature = "sync-net")]
+pub mod relay;
+#[cfg(feature = "sync-net")]
+pub mod tls;
+#[cfg(feature = "sync-net")]
 pub mod webdav;
 
 use std::future::Future;
@@ -14,10 +18,11 @@ pub use memory::{
     FaultController, InMemoryTransport, ListAnomaly, TransportOp, TransportStats,
 };
 #[cfg(feature = "sync-net")]
-pub use webdav::{
-    TlsTrustConfig, WebDavConfig, WebDavCredentials, WebDavTransport, format_spki_pin_b64u,
-    parse_spki_pin_b64u, spki_sha256_from_der,
-};
+pub use relay::{RelayConfig, RelayTransport};
+#[cfg(feature = "sync-net")]
+pub use tls::{TlsTrustConfig, format_spki_pin_b64u, parse_spki_pin_b64u, spki_sha256_from_der};
+#[cfg(feature = "sync-net")]
+pub use webdav::{WebDavConfig, WebDavCredentials, WebDavTransport};
 
 pub const FORMAT_PATH: &str = "format.json";
 pub const MANIFEST_PATH: &str = "state/manifest.enc";
