@@ -9,7 +9,7 @@ import com.seton.app.sync.SecretCipher
  * Robolectric test application that uses [LocalCoreBridge] on the JVM where
  * Android native `.so` libraries are not loaded.
  */
-class TestSetonApplication : SetonApplication() {
+open class TestSetonApplication : SetonApplication() {
     override fun coreBridgeFactory(): SetonCoreBridge.Factory = LocalCoreBridge
     override fun secretCipher(): SecretCipher = InMemoryAesGcmSecretCipher()
 }

@@ -9,8 +9,17 @@ import com.seton.app.core.SetonCoreException
 import com.seton.app.core.SyncConfig
 import com.seton.app.core.SyncStatusInfo
 import com.seton.app.core.SyncTickResult
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/** What sync is doing, whoever started it. [failure] is why the last attempt failed, if it did. */
+data class SyncActivity(val syncing: Boolean = false, val failure: SetonCoreException? = null)
 
 /**
  * Coordinates encrypted sync configuration, WorkManager scheduling, and core sync ticks.
@@ -25,6 +34,12 @@ class SyncManager(
     private val scheduler: SyncScheduler,
 ) {
     private val configLock = Mutex()
+
+    /** Held while syncing, so that the mailbox never changes under a running sync. */
+    private val tickLock = Mutex()
+    private val _activity = MutableStateFlow(SyncActivity())
+    val activity: StateFlow<SyncActivity> = _activity.asStateFlow()
+
     @Volatile
     private var coreConfigured = false
 
@@ -36,50 +51,92 @@ class SyncManager(
     /**
      * Validates and configures sync in `seton-core`, stores credentials encrypted via
      * [SyncConfigStore], and schedules periodic + immediate WorkManager sync.
+     *
+     * Also changes the server of a paired phone. The core keeps its place in one mailbox, so
+     * a different one starts over: notes stay, and are merged again on the next sync. If
+     * [config] is refused, the phone stays paired as it was.
      */
-    suspend fun pair(config: SyncConfig): SyncStatusInfo {
-        val status = configLock.withLock {
-            val result = core.configureSync(config)
-            configStore.save(config)
-            coreConfigured = true
-            result
+    suspend fun pair(config: SyncConfig): SyncStatusInfo = withContext(Dispatchers.IO) {
+        if (configStore.isPaired()) scheduler.cancelAllSyncWork()
+        val status = try {
+            tickLock.withLock {
+                configLock.withLock {
+                    var result = core.configureSync(config)
+                    val moved = configStore.isPaired() && configStore.load()?.sameMailboxAs(config) != true
+                    if (moved || result.mailboxId != config.mailboxId) {
+                        coreConfigured = false
+                        core.unpairSync()
+                        result = core.configureSync(config)
+                        configStore.setLastSyncedAt(null)
+                    }
+                    configStore.save(config)
+                    coreConfigured = true
+                    _activity.value = SyncActivity()
+                    result
+                }
+            }
+        } finally {
+            // Also when refused: the old pairing still has to sync.
+            if (configStore.isPaired()) {
+                scheduler.schedulePeriodicSync()
+                scheduler.enqueueOnSaveSync()
+            }
         }
-        scheduler.schedulePeriodicSync()
-        scheduler.enqueueOnSaveSync()
-        return status
+        status
     }
 
     /**
      * Cancels all scheduled WorkManager sync jobs, resets core sync state/outbox,
      * and wipes encrypted secrets + Keystore key.
      */
-    suspend fun unpair() {
+    suspend fun unpair() = withContext(Dispatchers.IO) {
         scheduler.cancelAllSyncWork()
-        configLock.withLock {
-            coreConfigured = false
-            configStore.clear()
-            core.unpairSync()
+        tickLock.withLock {
+            configLock.withLock {
+                coreConfigured = false
+                configStore.clear()
+                core.unpairSync()
+                _activity.value = SyncActivity()
+            }
         }
     }
 
-    suspend fun status(): SyncStatusInfo {
+    suspend fun status(): SyncStatusInfo = withContext(Dispatchers.IO) {
         ensureConfiguredIfPaired()
-        return core.getSyncStatus()
+        val status = core.getSyncStatus()
+        if (status.paired) status.copy(lastSyncedAt = status.lastSyncedAt ?: configStore.lastSyncedAt()) else status
     }
+
+    /** The stored configuration, or null if there is none or its secrets can't be read any more. */
+    suspend fun savedConfig(): SyncConfig? = withContext(Dispatchers.IO) { configStore.load() }
 
     /**
      * Runs one explicit sync tick immediately and refreshes [NoteRepository] if remote
      * changes were pulled.
      */
-    suspend fun syncNow(): SyncTickResult {
+    suspend fun syncNow(): SyncTickResult = withContext(Dispatchers.IO) {
         if (!ensureConfiguredIfPaired()) {
             throw SetonCoreException.Invalid("Sync is not configured")
         }
-        val result = core.syncNow()
-        if (result.pulled > 0L) {
-            notes.notifyRemoteChanges()
+        tick()
+    }
+
+    private suspend fun tick(): SyncTickResult = tickLock.withLock {
+        _activity.update { it.copy(syncing = true) }
+        var failure: SetonCoreException? = null
+        try {
+            val result = core.syncNow()
+            configStore.setLastSyncedAt(result.lastSyncedAt)
+            if (result.pulled > 0L) {
+                notes.notifyRemoteChanges()
+            }
+            result
+        } catch (e: SetonCoreException) {
+            failure = e
+            throw e
+        } finally {
+            _activity.value = SyncActivity(failure = failure)
         }
-        return result
     }
 
     /**
@@ -116,10 +173,7 @@ class SyncManager(
             return ListenableWorker.Result.success()
         }
         return try {
-            val result = core.syncNow()
-            if (result.pulled > 0L) {
-                notes.notifyRemoteChanges()
-            }
+            tick()
             ListenableWorker.Result.success()
         } catch (e: SetonCoreException.SyncTransient) {
             Log.w(TAG, "Transient sync failure; scheduling retry")
@@ -151,6 +205,10 @@ class SyncManager(
             true
         }
     }
+
+    private fun SyncConfig.sameMailboxAs(other: SyncConfig) =
+        backend == other.backend && serverUrl == other.serverUrl &&
+            mailboxId == other.mailboxId && secretB64u == other.secretB64u && keyEpoch == other.keyEpoch
 
     companion object {
         private const val TAG = "SyncManager"

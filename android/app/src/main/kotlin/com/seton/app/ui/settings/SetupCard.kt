@@ -27,6 +27,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -110,16 +111,18 @@ private fun StatusBadge(on: Boolean, label: String, description: String) {
 
 /**
  * Steps for when something in a card doesn't work, closed until asked for. [summary] is
- * where things stand, shown either way.
+ * where things stand, shown either way. It also opens when [openNow] becomes true.
  */
 @Composable
 internal fun SetupGuide(
     @StringRes title: Int,
     @StringRes summary: Int? = null,
+    openNow: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // Kept while the user is away following the steps.
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(openNow) }
+    LaunchedEffect(openNow) { if (openNow) expanded = true }
     val state = stringResource(if (expanded) R.string.guide_expanded else R.string.guide_collapsed)
     val turn by animateFloatAsState(if (expanded) -90f else 90f, label = "chevron")
     val colors = MaterialTheme.colorScheme

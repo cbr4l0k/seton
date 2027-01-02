@@ -61,6 +61,12 @@ android {
     }
 
     testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions.unitTests.all {
+        // Robolectric keeps both SDKs and every screenshot in one process, more than the default 512 MB holds.
+        it.maxHeapSize = "1g"
+        // Where generateUniffiBindings leaves the core built for this computer.
+        it.systemProperty("jna.library.path", rootDir.resolve("../target/debug").path)
+    }
 }
 
 // Seton ships on F-Droid: fail the build if a proprietary Google library
@@ -127,13 +133,15 @@ abstract class VerifyFossComplianceTask : DefaultTask() {
          * Explicit Android manifest permission allowlist for Seton.
          *
          * INTERNET and ACCESS_NETWORK_STATE are permitted strictly for optional
-         * user-configured encrypted sync. DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+         * user-configured encrypted sync. CAMERA is permitted strictly for scanning
+         * a pairing QR code, and the app works without it. DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
          * is AndroidX Core's signature-level self-permission for non-exported
          * broadcast receivers.
          */
         fun allowedPermissionsFor(applicationId: String): Set<String> = setOf(
             "android.permission.INTERNET",
             "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.CAMERA",
             "$applicationId.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
         )
 
@@ -233,6 +241,7 @@ abstract class VerifyFossChecksSelfTestTask : DefaultTask() {
                 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.seton.app">
                     <uses-permission android:name="android.permission.INTERNET" />
                     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+                    <uses-permission android:name="android.permission.CAMERA" />
                     <uses-permission android:name="com.seton.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
                 </manifest>
             """.trimIndent(),
@@ -242,9 +251,9 @@ abstract class VerifyFossChecksSelfTestTask : DefaultTask() {
 
         // Negative cases: unapproved permissions in uses-permission and uses-permission-sdk-23 fail.
         val disallowedManifests = listOf(
-            "android.permission.CAMERA" to """
+            "android.permission.READ_CONTACTS" to """
                 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.seton.app">
-                    <uses-permission android:name="android.permission.CAMERA" />
+                    <uses-permission android:name="android.permission.READ_CONTACTS" />
                 </manifest>
             """.trimIndent(),
             "android.permission.ACCESS_FINE_LOCATION" to """
@@ -626,6 +635,11 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.work.runtime.ktx)
+    // Reads pairing QR codes on the phone: CameraX for frames, ZXing to decode them (both Apache 2.0).
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.compose)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.zxing.core)
     implementation(libs.kotlinx.coroutines.android)
     // UniFFI's Kotlin bindings call Rust through JNA; the AAR carries its native libraries.
     implementation(libs.jna) { artifact { type = "aar" } }
@@ -646,4 +660,6 @@ dependencies {
     testImplementation(libs.androidx.test.junit)
     testImplementation(libs.androidx.work.testing)
     testImplementation(libs.robolectric)
+    // The AAR has no desktop natives, so tests that call the real core need JNA's JAR.
+    testImplementation(libs.jna)
 }

@@ -24,6 +24,10 @@ Kotlin and Jetpack Compose, Android 10 to 16 (SDK 29–36).
 
 ![The Media timestamps card in Settings, off with the restricted settings guide open, then enabled, in both themes](docs/media-session-settings.png)
 
+![Pairing: asking for the camera, scanning, pasting a code, filling in a server by hand, and confirming a WebDAV server with its private certificate](docs/sync-pairing.png)
+
+![Sync: the card in Settings, up to date, syncing, and a server that can't be reached with the error details open, in both themes](docs/sync-status.png)
+
 ## Build
 
 You need JDK 21 and an Android SDK with platform 36. Point `ANDROID_HOME` at the
@@ -40,7 +44,8 @@ SDK, or set `sdk.dir` in `local.properties`.
 and generates Kotlin UniFFI bindings into `app/build/generated/source/uniffi`.
 
 The UI tests run on the JVM with Robolectric, on SDK 29 and 36, and write
-screenshots to `app/build/outputs/screenshots`.
+screenshots to `app/build/outputs/screenshots`. Tests of pairing call the real
+seton-core, which `generateUniffiBindings` leaves in `target/debug` for this computer.
 
 ## How it reaches seton-core
 
@@ -98,6 +103,25 @@ never asks for it.
 - **The restricted settings guide is shown only while this is off.** Android 13 and later
   can block notification access for a sideloaded APK until the user allows it in App info.
 
+## Sync
+
+`SyncSetup` is the card in Settings, `SyncScreen` shows how sync is going, and `PairScreen`
+pairs or changes the server. All of them go through `SyncManager`.
+
+- **The pairing code is `seton-sync://v1?…`,** defined in
+  [the mailbox spec](../docs/sync-mailbox-spec.md) §5.1. The QR code and the pasted code
+  are the same text, and only seton-core reads it. `PairingForm` checks what is typed.
+- **Nothing is contacted until the user confirms the server.** `SyncScreen` then runs the
+  first sync, so a wrong address or password shows at once.
+- **The camera is asked for by a button,** and pairing works without it. CameraX supplies
+  the frames and ZXing reads them in memory.
+- **A new address drops the old server's password, certificate and fingerprint.** Each has
+  to be entered again, so none of them reaches or vouches for another server.
+- **A different server or mailbox starts over.** The core keeps its place in one mailbox, so
+  `SyncManager.pair` resets that, keeps the notes, and lets the next sync merge them.
+- **The form is never in saved instance state,** since it holds the sync key. If Android
+  closes Seton while pairing, the user starts again.
+
 ## Search
 
 `SearchViewModel` waits 120 ms after a key, then cancels any search still running.
@@ -138,8 +162,7 @@ Tapping a tag or clearing the field doesn't wait.
 
 - **No proprietary Google libraries.** Seton ships on F-Droid. The build fails if
   ML Kit, Play services or Firebase appears in any configuration.
-- **No network before pairing.** The app has no `INTERNET` permission. Whoever
-  adds sync adds the permission, and must keep `syncState()` answering from local
-  state.
+- **No network before pairing.** `INTERNET` is only for sync, and `syncState()` must keep
+  answering from local state. `PrePairingNetworkGuardTest` checks this.
 - **No unsaved captures on disk.** A dismissed draft or screenshot leaves nothing behind.
 - **No committed `.so` files.** See [the NDK guide](../docs/android-ndk-build.md).
