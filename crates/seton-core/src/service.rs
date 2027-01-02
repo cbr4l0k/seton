@@ -58,6 +58,7 @@ struct CoreInner {
     handle: tokio::runtime::Handle,
     paths: AppPaths,
     repository: NoteRepository,
+    sync_lock: tokio::sync::Mutex<()>,
     url_worker_wake: Arc<Notify>,
     url_worker_started: AtomicBool,
     event_tx: mpsc::UnboundedSender<CoreEvent>,
@@ -114,6 +115,7 @@ impl Core {
                 handle,
                 paths,
                 repository,
+                sync_lock: tokio::sync::Mutex::new(()),
                 url_worker_wake,
                 url_worker_started: AtomicBool::new(false),
                 event_tx,
@@ -203,6 +205,28 @@ impl Core {
             .spawn(fut)
             .await
             .map_err(|err| CoreError::Runtime(format!("core task join error: {err}")))?
+    }
+
+    /// Run one explicit sync on the core runtime. Serialize foreground and
+    /// background callers sharing this device's log.
+    pub async fn sync<T: crate::sync_transport::Transport + 'static>(
+        &self,
+        keys: Arc<crate::sync_crypto::MailboxKeys>,
+        transport: T,
+    ) -> Result<crate::SyncSummary, crate::SyncError> {
+        let inner = self.inner.clone();
+        self.inner
+            .handle
+            .spawn(async move {
+                let _guard = inner.sync_lock.lock().await;
+                let summary = crate::SyncClient::new(&inner.repository, &keys, &transport)
+                    .sync()
+                    .await?;
+                let _ = inner.event_tx.send(CoreEvent::ExternalChange);
+                Ok(summary)
+            })
+            .await
+            .map_err(|err| CoreError::Runtime(format!("sync task join error: {err}")))?
     }
 
     pub async fn list_recent_notes(&self, limit: u32) -> CoreResult<Vec<RecentNote>> {

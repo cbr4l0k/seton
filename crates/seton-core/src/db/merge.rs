@@ -123,9 +123,7 @@ pub(super) async fn apply_batch(
         for id in changed_notes {
             project_note(tx, id).await?;
         }
-        sqlx::raw_sql(include_str!("project_items.sql"))
-            .execute(&mut **tx)
-            .await?;
+        sqlx::Executor::execute(&mut **tx, include_str!("project_items.sql")).await?;
         let live: Vec<(String, String)> = sqlx::query_as("SELECT id,body FROM live_notes")
             .fetch_all(&mut **tx)
             .await?;

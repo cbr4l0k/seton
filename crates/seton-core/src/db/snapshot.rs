@@ -15,6 +15,8 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+pub mod client;
+
 pub type Cursors = BTreeMap<String, u64>;
 type Result<T> = std::result::Result<T, SnapshotError>;
 #[derive(Debug, thiserror::Error)]
@@ -146,7 +148,7 @@ impl Mailbox<'_> {
             self.keys.epoch(),
         )?)?)
     }
-    async fn manifest(&self) -> Result<(Manifest, Option<String>)> {
+    async fn validate_format(&self) -> Result<()> {
         let format: Value = serde_json::from_slice(&self.transport.get_format().await?)?;
         if format["layout_version"] != 1
             || format["min_reader_version"] != 1
@@ -154,6 +156,15 @@ impl Mailbox<'_> {
         {
             return Err(Invalid("unsupported format or wrong mailbox"));
         }
+        Ok(())
+    }
+
+    async fn manifest(&self) -> Result<(Manifest, Option<String>)> {
+        self.validate_format().await?;
+        self.read_manifest().await
+    }
+
+    async fn read_manifest(&self) -> Result<(Manifest, Option<String>)> {
         let raw = self.transport.get_manifest().await?;
         let m: Manifest = self.open(Object::Manifest, &raw.bytes)?;
         if m.payload_version != 1
@@ -209,6 +220,15 @@ impl Mailbox<'_> {
         }
         Ok(s)
     }
+    fn add_blob_id(&self, context: &mut Value) -> Result<()> {
+        if let Some(hash) = context["plaintext_sha256"].as_str() {
+            let mut bytes = [0; 32];
+            hex::decode_to_slice(hash, &mut bytes).map_err(|_| Invalid("image digest"))?;
+            context["blob_id"] = hex::encode(self.keys.blob_id(&bytes)).into();
+        }
+        Ok(())
+    }
+
     async fn export(&self) -> Result<Snapshot> {
         let mut tx = self.repo.pool().begin().await?;
         let (id, clock, cursors): (String, String, String) = sqlx::query_as(
@@ -226,11 +246,7 @@ impl Mailbox<'_> {
             .as_array_mut()
             .ok_or(Invalid("missing contexts"))?
         {
-            if let Some(hash) = context["plaintext_sha256"].as_str() {
-                let mut bytes = [0; 32];
-                hex::decode_to_slice(hash, &mut bytes).map_err(|_| Invalid("image digest"))?;
-                context["blob_id"] = hex::encode(self.keys.blob_id(&bytes)).into();
-            }
+            self.add_blob_id(context)?;
         }
         let now = Utc::now();
         let epoch = self.keys.epoch().get();
@@ -332,6 +348,10 @@ impl Mailbox<'_> {
     pub async fn restore_latest(&self) -> Result<Cursors> {
         let (m, _) = self.manifest().await?;
         let s = self.latest(&m).await?;
+        self.restore(s, false).await
+    }
+
+    async fn restore(&self, s: Snapshot, pair: bool) -> Result<Cursors> {
         let mut tx = self.repo.begin_remote(Some(&s.hlc)).await?;
         let occupied: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM notes
@@ -371,6 +391,13 @@ impl Mailbox<'_> {
             .bind(s.snapshot_id)
             .execute(&mut *tx)
             .await?;
+        if pair {
+            sqlx::query("UPDATE sync_state SET mailbox_id=?,key_epoch=?,enabled=1")
+                .bind(self.keys.mailbox_id())
+                .bind(self.keys.epoch().get())
+                .execute(&mut *tx)
+                .await?;
+        }
         sync::commit_remote(tx).await?;
         Ok(s.covered_cursors)
     }
@@ -425,6 +452,10 @@ impl Mailbox<'_> {
 
     /// Only the local writer can trim this log. Missing readers contribute zero.
     pub async fn trim_log(&self) -> Result<usize> {
+        self.trim(false).await
+    }
+
+    async fn trim(&self, require_both: bool) -> Result<usize> {
         let id = self.repo.sync_clock().await?.2;
         let (m, _) = self.manifest().await?;
         m.active(&id)?;
@@ -451,7 +482,12 @@ impl Mailbox<'_> {
             0
         };
         let mut seqs = self.transport.list_log_items(&id, 0, None).await?;
-        seqs.retain(|&s| s > 0 && s <= acknowledged.max(covered));
+        let limit = if require_both {
+            acknowledged.min(covered)
+        } else {
+            acknowledged.max(covered)
+        };
+        seqs.retain(|&s| s > 0 && s <= limit);
         if !seqs.is_empty() {
             if self.manifest().await?.0.manifest_seq != m.manifest_seq {
                 return Err(Invalid("manifest changed during trim"));
