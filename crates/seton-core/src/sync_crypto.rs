@@ -111,6 +111,12 @@ impl Object<'_> {
 }
 
 impl MailboxKeys {
+    pub(crate) fn epoch(&self) -> NonZeroU32 {
+        self.epoch
+    }
+    pub(crate) fn mailbox_id(&self) -> String {
+        format!("{:032x}", u128::from_be_bytes(self.mailbox))
+    }
     /// Hex-encode for Seton Relay bearer authentication only.
     pub fn access_key(&self) -> &[u8; 32] {
         &self.access
